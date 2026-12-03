@@ -60,6 +60,7 @@ CORE_MODULES = (
     "doctools_m8.models",
     "doctools_m8.protocols",
     "doctools_m8.revisions",
+    "doctools_m8.text",
 )
 
 

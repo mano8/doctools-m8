@@ -67,6 +67,11 @@ known-first-party = ["doctools_m8"]
 python_version = "3.12"
 strict = true
 
+[[tool.mypy.overrides]]
+# Neither ships type information; every call site is wrapped and tested.
+module = ["pypdfium2", "pypdfium2.*", "pyseccomp"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--cov=doctools_m8 --cov-report=xml --cov-report=term-missing"
