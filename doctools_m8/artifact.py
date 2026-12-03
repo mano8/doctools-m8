@@ -96,6 +96,12 @@ Timestamp = Annotated[
     StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"),
 ]
 NonNegative = Annotated[int, Field(ge=0)]
+Uuid4 = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    ),
+]
 
 
 class _Model(BaseModel):
@@ -133,14 +139,18 @@ class Producer(_Model):
 
 
 class OcrExecution(_Model):
-    """The pinned OCR execution of a run (C-07), or absent when none ran."""
+    """
+    The pinned OCR execution of a run (C-07), or absent when none ran.
+
+    Exactly the gateway OCR receipt's signed fields of these names (C-16 as
+    amended by A2): the gateway publishes no provider, model or model
+    revision, which ``execution_identity`` already commits to.
+    """
 
     profile_key: Identifier
     execution_identity: Revision
-    provider_id: Identifier
-    model: Label
-    model_revision: Label
-    config_hash: Revision
+    ocr_options_hash: Sha256
+    execution_id: Uuid4
 
 
 class DocumentCounts(_Model):

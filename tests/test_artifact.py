@@ -85,10 +85,8 @@ def _header(**overrides: object) -> EnvelopeHeader:
         "ocr_execution": OcrExecution(
             profile_key="ocr-default",
             execution_identity="6" * 32,
-            provider_id="prov-1",
-            model="ocr-model",
-            model_revision="r1",
-            config_hash="7" * 32,
+            ocr_options_hash="7" * 64,
+            execution_id="0b7e3f52-6f0e-4c1a-9d3e-2a4b5c6d7e8f",
         ),
         "produced_at": "2026-10-18T12:00:00Z",
     }
