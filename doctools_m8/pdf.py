@@ -307,10 +307,12 @@ class PdfiumParser:
             f"{__version__}+pypdfium2.{pdfium.PYPDFIUM_INFO}"
             f"+pdfium.{pdfium.PDFIUM_INFO.build}"
         )
+        # Limits are not configuration: exceeding one fails the parse instead of
+        # changing its output, so parse_revision stays pre-computable (C-07).
         self.config: Mapping[str, object] = {
-            "max_pages": self.limits.max_pages,
-            "max_text_bytes": self.limits.max_text_bytes,
+            "blocks": "blank-lines+headings",
             "heading_max_chars": _HEADING_MAX_CHARS,
+            "text": "text_layer",
         }
 
     def parse(

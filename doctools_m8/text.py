@@ -135,9 +135,11 @@ class PlainTextParser:
     def __init__(self, limits: TextLimits | None = None) -> None:
         self.limits = limits or TextLimits()
         self.version = __version__
+        # Only the block cut changes the output; the other limits fail instead,
+        # so parse_revision stays pre-computable (C-07).
         self.config: Mapping[str, object] = {
-            "max_input_bytes": self.limits.max_input_bytes,
-            "max_text_bytes": self.limits.max_text_bytes,
+            "blocks": "blank-lines",
+            "encodings": ["utf-8", "utf-16", "latin-1"],
             "max_block_bytes": self.limits.max_block_bytes,
         }
 

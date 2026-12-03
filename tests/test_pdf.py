@@ -126,7 +126,8 @@ def test_parser_identity_feeds_parse_revision() -> None:
     parser = PdfiumParser(PdfLimits(max_pages=7, max_text_bytes=99))
     assert parser.name == "pdfium"
     assert parser.version.startswith("0.1.0+pypdfium2.")
-    assert parser.config["max_pages"] == 7 and parser.config["max_text_bytes"] == 99
+    assert parser.config == PdfiumParser().config  # limits never change the identity
+    assert "max_pages" not in parser.config
     assert set(pdfium_versions()) == {"pypdfium2", "pdfium"}
 
 
