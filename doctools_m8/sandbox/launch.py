@@ -1,0 +1,289 @@
+"""
+Run one child under its attempt uid and watch it until convergence (D-25).
+
+The child gets ``setgroups([])``, its attempt gid and uid, ``umask 077``, its
+own session, cwd ``out/`` (entered through the supervisor's descriptor
+before the uid change), ``close_fds``, a sanitized environment, stdin
+``/dev/null`` and stdout/stderr on supervisor-owned pipes. Between ``fork``
+and ``exec`` it lowers its rlimits (``AS``, ``CPU``, ``FSIZE`` =
+``max_output_bytes``, ``NOFILE``, ``NPROC``, ``CORE = 0``), sets
+``NO_NEW_PRIVS`` and installs the exported seccomp program.
+
+The supervisor then drains both streams (counted up to ``max_stream_bytes``
+and discarded; never logged), polls ``out/`` every watch interval (bytes and
+entry count, walked through the held descriptor), and kills at the lease or
+on a cap breach. Whatever ends the run, :func:`~procs.converge` kills every
+process of the uid before this function returns, so the outputs never
+change afterwards.
+"""
+
+from __future__ import annotations
+
+import os
+import resource
+import selectors
+import stat
+import subprocess
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from doctools_m8.sandbox.fsutil import list_dir, open_dir
+from doctools_m8.sandbox.procs import Reaper, converge
+from doctools_m8.sandbox.settings import Caps
+
+__all__ = [
+    "CHILD_ENV",
+    "CHILD_NOFILE",
+    "ChildRun",
+    "ChildSpec",
+    "LaunchError",
+    "Streams",
+    "measure_outputs",
+    "run_child",
+]
+
+CHILD_NOFILE: Final = 256
+"""``RLIMIT_NOFILE`` of every child: enough for the interpreter and a parser."""
+
+CHILD_ENV: Final = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "LC_ALL": "C.UTF-8",
+    "HOME": "/nonexistent",
+}
+"""The whole child environment; nothing of the supervisor's is inherited."""
+
+_READ_BYTES: Final = 64 * 1024
+
+KillReason = Literal["lease", "output_bytes", "output_files"]
+
+
+class LaunchError(RuntimeError):
+    """The child could not be started; nothing of the attempt uid ran."""
+
+
+class Streams(BaseModel):
+    """Counts only: the bytes themselves are discarded, never logged."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    stdout_bytes: int = Field(ge=0)
+    stderr_bytes: int = Field(ge=0)
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class ChildSpec:
+    """Everything one child run needs; built by the supervisor."""
+
+    argv: Sequence[str]
+    uid: int
+    gid: int
+    out_fd: int
+    caps: Caps
+    deadline: float
+    """``time.monotonic()`` value of the lease end."""
+    install_filter: Callable[[], None]
+    watch_interval: float
+    kill_rounds: int
+    drop_groups: bool = True
+    """``setgroups([])``; only an unprivileged test turns it off."""
+
+
+Converge = Callable[..., bool]
+
+
+@dataclass(frozen=True)
+class ChildRun:
+    """How the run ended, after convergence."""
+
+    returncode: int | None
+    """The direct child's exit code (negative: its signal); ``None`` if lost."""
+    killed: KillReason | None
+    converged: bool
+    streams: Streams
+
+
+def _limits(caps: Caps) -> tuple[tuple[int, int], ...]:
+    return (
+        (resource.RLIMIT_AS, caps.memory_bytes),
+        (resource.RLIMIT_CPU, caps.cpu_seconds),
+        (resource.RLIMIT_FSIZE, caps.max_output_bytes),
+        (resource.RLIMIT_NOFILE, CHILD_NOFILE),
+        (resource.RLIMIT_NPROC, caps.nproc),
+        (resource.RLIMIT_CORE, 0),
+    )
+
+
+def _lowered(which: int, value: int) -> tuple[int, int]:
+    """
+    ``(soft, hard)`` both at ``min(value, current hard limit)``.
+
+    Only lowering is possible without ``CAP_SYS_RESOURCE`` (which the
+    supervisor never holds), so a cap above the container's own hard limit
+    runs at that limit instead of failing the launch.
+    """
+    _, hard = resource.getrlimit(which)
+    if hard != resource.RLIM_INFINITY:
+        value = min(value, hard)
+    return value, value
+
+
+def _preexec(spec: ChildSpec) -> Callable[[], None]:
+    limits = _limits(spec.caps)
+
+    def setup() -> None:  # pragma: no cover - runs between fork and exec
+        for which, value in limits:
+            resource.setrlimit(which, _lowered(which, value))
+        spec.install_filter()
+
+    return setup
+
+
+def measure_outputs(out_fd: int, max_entries: int) -> tuple[int, int]:
+    """
+    ``(entries, bytes)`` below ``out/``, walked through its descriptor.
+
+    Subdirectories are walked too (an invalid output still consumes the
+    volume); the walk stops once it has seen more than ``max_entries``.
+    Entries that vanish during the walk are skipped.
+    """
+    entries = 0
+    total = 0
+    stack = [os.dup(out_fd)]
+    while stack:
+        fd = stack.pop()
+        try:
+            for name in list_dir(fd):
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                entries += 1
+                if not stat.S_ISDIR(info.st_mode):
+                    total += info.st_size
+                if entries > max_entries:
+                    break
+                if stat.S_ISDIR(info.st_mode):
+                    try:
+                        stack.append(open_dir(fd, name))
+                    except OSError:
+                        continue
+        finally:
+            os.close(fd)
+        if entries > max_entries:
+            for remaining in stack:
+                os.close(remaining)
+            break
+    return entries, total
+
+
+@dataclass
+class _Drain:
+    cap: int
+    counts: dict[str, int]
+    truncated: bool = False
+
+    def add(self, stream: str, data: bytes) -> None:
+        kept = min(len(data), self.cap - self.counts[stream])
+        self.counts[stream] += kept
+        if kept < len(data):
+            self.truncated = True
+
+
+def _read_ready(
+    selector: selectors.BaseSelector, drain: _Drain, timeout: float
+) -> None:
+    for key, _ in selector.select(timeout):
+        try:
+            data = os.read(key.fd, _READ_BYTES)
+        except BlockingIOError:  # pragma: no cover - select said readable
+            continue
+        if data:
+            drain.add(key.data, data)
+        else:
+            selector.unregister(key.fd)
+            os.close(key.fd)
+
+
+def _breach(spec: ChildSpec) -> KillReason | None:
+    entries, total = measure_outputs(spec.out_fd, spec.caps.max_output_files)
+    if entries > spec.caps.max_output_files:
+        return "output_files"
+    if total > spec.caps.max_output_bytes:
+        return "output_bytes"
+    return None
+
+
+def _start(spec: ChildSpec) -> subprocess.Popen[bytes]:
+    try:
+        return subprocess.Popen(  # noqa: S603 - argv is built by the supervisor
+            list(spec.argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=f"/proc/self/fd/{spec.out_fd}",
+            env=dict(CHILD_ENV),
+            close_fds=True,
+            start_new_session=True,
+            user=spec.uid,
+            group=spec.gid,
+            extra_groups=[] if spec.drop_groups else None,
+            umask=0o077,
+            preexec_fn=_preexec(spec),  # noqa: PLW1509 - the supervisor is single-threaded
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LaunchError(f"cannot start the child: {exc}") from None
+
+
+def run_child(
+    spec: ChildSpec,
+    reaper: Reaper,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    converge_fn: Converge = converge,
+) -> ChildRun:
+    """Run ``spec``'s child to its end, kill every process of its uid, report."""
+    process = _start(spec)
+    drain = _Drain(spec.caps.max_stream_bytes, {"stdout": 0, "stderr": 0})
+    selector = selectors.DefaultSelector()
+    for name, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
+        assert pipe is not None  # noqa: S101 - PIPE was requested
+        fd = os.dup(pipe.fileno())
+        pipe.close()
+        os.set_blocking(fd, False)
+        selector.register(fd, selectors.EVENT_READ, name)
+    killed: KillReason | None = None
+    while process.pid not in reaper.statuses:
+        remaining = spec.deadline - clock()
+        if remaining <= 0:
+            killed = "lease"
+            break
+        _read_ready(selector, drain, min(spec.watch_interval, remaining))
+        reaper.reap()
+        killed = _breach(spec)
+        if killed is not None:
+            break
+    converged = converge_fn(spec.uid, rounds=spec.kill_rounds, reaper=reaper)
+    if converged:
+        while selector.get_map():
+            _read_ready(selector, drain, spec.watch_interval)
+    for key in list(selector.get_map().values()):
+        selector.unregister(key.fd)
+        os.close(key.fd)
+    selector.close()
+    status = reaper.statuses.pop(process.pid, None)
+    process.returncode = None if status is None else os.waitstatus_to_exitcode(status)
+    return ChildRun(
+        returncode=process.returncode,
+        killed=killed,
+        converged=converged,
+        streams=Streams(
+            stdout_bytes=drain.counts["stdout"],
+            stderr_bytes=drain.counts["stderr"],
+            truncated=drain.truncated,
+        ),
+    )

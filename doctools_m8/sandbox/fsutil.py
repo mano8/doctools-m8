@@ -155,21 +155,29 @@ def write_new(dir_fd: int, name: str, data: bytes, mode: int) -> None:
 
 
 def copy_capped(
-    src_dir_fd: int, name: str, dst_dir_fd: int, dst_name: str, cap: int, mode: int
+    src_dir_fd: int,
+    name: str,
+    dst_dir_fd: int,
+    dst_name: str,
+    cap: int,
+    owner: tuple[int, int, int],
 ) -> tuple[int, str]:
     """
     Copy the regular file ``name`` into a fresh ``dst_name``, hashing as it goes.
 
     The source is opened once and read at most ``cap + 1`` bytes; a source
     larger than ``cap`` (at ``fstat`` or grown during the copy) raises
-    :class:`FsError` ``too_large``. Returns ``(size, sha256)`` of the copy.
+    :class:`FsError` ``too_large``. The copy is ``fsync``ed, then given
+    ``owner = (uid, gid, mode)`` through its descriptor, whatever the umask.
+    Returns ``(size, sha256)`` of the copy.
     """
     src, info = open_regular(src_dir_fd, name)
     try:
         if info.st_size > cap:
             raise FsError("too_large", f"{name}: {info.st_size} > {cap}")
+        uid, gid, mode = owner
         try:
-            dst = os.open(check_name(dst_name), O_CREATE, mode, dir_fd=dst_dir_fd)
+            dst = os.open(check_name(dst_name), O_CREATE, 0o600, dir_fd=dst_dir_fd)
         except FileExistsError:
             raise FsError("exists", dst_name) from None
         except OSError as exc:
@@ -183,6 +191,7 @@ def copy_capped(
                     raise FsError("too_large", f"{name} grew past {cap}")
                 digest.update(piece)
                 _write_all(dst, piece)
+            _finish(dst, uid, gid, mode)
         finally:
             os.close(dst)
         return size, digest.hexdigest()

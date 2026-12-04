@@ -28,6 +28,8 @@ from doctools_m8.sandbox.fsutil import (
 )
 from tests.sandbox_support import ME
 
+OWNER = (ME.supervisor_uid, ME.supervisor_gid, 0o444)
+
 
 @pytest.fixture
 def dir_fd(tmp_path: Path) -> Iterator[int]:
@@ -126,14 +128,14 @@ def test_copy_capped_hashes_the_copy(tmp_path: Path, dir_fd: int) -> None:
     (tmp_path / "out").mkdir()
     out_fd = open_dir(dir_fd, "out")
     try:
-        size, digest = copy_capped(dir_fd, "src", out_fd, "copy", len(data), 0o444)
+        size, digest = copy_capped(dir_fd, "src", out_fd, "copy", len(data), OWNER)
         assert (size, digest) == (len(data), hashlib.sha256(data).hexdigest())
         copy = tmp_path / "out" / "copy"
         assert copy.read_bytes() == data and stat.S_IMODE(copy.stat().st_mode) == 0o444
         with pytest.raises(FsError, match="exists"):
-            copy_capped(dir_fd, "src", out_fd, "copy", len(data), 0o444)
+            copy_capped(dir_fd, "src", out_fd, "copy", len(data), OWNER)
         with pytest.raises(FsError, match="too_large"):
-            copy_capped(dir_fd, "src", out_fd, "copy2", len(data) - 1, 0o444)
+            copy_capped(dir_fd, "src", out_fd, "copy2", len(data) - 1, OWNER)
     finally:
         os.close(out_fd)
 
@@ -151,7 +153,7 @@ def test_copy_capped_stops_at_the_cap_when_the_source_grows(
 
     monkeypatch.setattr(fsutil.os, "read", growing)
     with pytest.raises(FsError, match="grew past"):
-        copy_capped(dir_fd, "src", dir_fd, "dst", 5, 0o444)
+        copy_capped(dir_fd, "src", dir_fd, "dst", 5, OWNER)
 
 
 def failing(code: int):  # type: ignore[no-untyped-def]
@@ -170,7 +172,7 @@ def test_storage_errors_are_typed(
     with pytest.raises(StorageError):
         write_new(dir_fd, "a", b"x", 0o600)
     with pytest.raises(StorageError):
-        copy_capped(dir_fd, "src", dir_fd, "b", 10, 0o444)
+        copy_capped(dir_fd, "src", dir_fd, "b", 10, OWNER)
     with pytest.raises(StorageError):
         replace_record(dir_fd, "c", b"x", ME.supervisor_uid, ME.supervisor_gid, 0o440)
     with pytest.raises(StorageError):
@@ -192,7 +194,7 @@ def test_create_failures_are_typed(
     monkeypatch.setattr(fsutil.os, "open", full)
     for call in (
         lambda: write_new(dir_fd, "a", b"x", 0o600),
-        lambda: copy_capped(dir_fd, "src", dir_fd, "b", 10, 0o444),
+        lambda: copy_capped(dir_fd, "src", dir_fd, "b", 10, OWNER),
         lambda: replace_record(dir_fd, "c", b"x", 0, 0, 0o440),
         lambda: publish_record(dir_fd, "d", b"x", 0, 0, 0o440),
     ):

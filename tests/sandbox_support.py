@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from doctools_m8.sandbox import launch
 from doctools_m8.sandbox.layout import Identity, provision
+from doctools_m8.sandbox.procs import Reaper
 from doctools_m8.sandbox.settings import BrokerConfig, Caps, SandboxSettings
 
 ROOT = os.getuid() == 0
@@ -110,3 +114,43 @@ def submit(
     for name, data in files.items():
         (entry / name).write_bytes(data)
     return entry
+
+
+def converge_group(groups: list[int]) -> launch.Converge:
+    """
+    Kill the child's process group until it is gone; reap as the subreaper would.
+
+    Real kill-by-uid convergence would kill every process of the test
+    runner's uid; the filter denies ``setsid``/``setpgid``, so every
+    descendant stays in the child's group.
+    """
+
+    def converge(uid: int, *, rounds: int, reaper: Reaper) -> bool:
+        for _ in range(rounds):
+            reaper.reap()
+            try:
+                os.killpg(groups[0], signal.SIGKILL)
+            except ProcessLookupError:
+                reaper.reap()
+                return True
+            time.sleep(0.01)
+        return False  # pragma: no cover - a group that never dies
+
+    return converge
+
+
+def group_launch(spec: launch.ChildSpec, reaper: Reaper) -> launch.ChildRun:
+    """:func:`launch.run_child`, converging on the child's process group."""
+    groups: list[int] = []
+    real_start = launch._start
+
+    def start(child: launch.ChildSpec):  # type: ignore[no-untyped-def]
+        process = real_start(child)
+        groups.append(process.pid)
+        return process
+
+    launch._start = start  # type: ignore[assignment]
+    try:
+        return launch.run_child(spec, reaper, converge_fn=converge_group(groups))
+    finally:
+        launch._start = real_start  # type: ignore[assignment]
