@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `doctools_m8.pdf` (extra `pdf`): `inspect()` (text layer and ink per page,
+  bounded rendering), `PdfiumParser` and `split_blocks`; the input is opened
+  by descriptor and must be a regular file. `doctools_m8.text`:
+  `PlainTextParser` and `decode_text`.
+- `doctools_m8.sandbox` (extra `sandbox`): the C-19 parser sandbox
+  supervisor (`python -m doctools_m8.sandbox`, `keygen`). It covers:
+  - per-broker volume layout;
+  - bounded manifest decoding;
+  - serialized admission with quotas and capacity reservations;
+  - a private execution tree with input custody;
+  - child runs under fresh attempt uids with rlimits and a libseccomp filter
+    pinned by per-architecture BPF goldens;
+  - an output watchdog;
+  - kill-by-uid convergence and the System V IPC audit;
+  - output validation and root-owned publication;
+  - signed C-03 status records and the sweep;
+  - start-up assertions for PID 1, the D-25 capability set, the mount
+    allowlist, volume isolation and the flock and seccomp self-tests.
+
+  The child implements `inspect`, `parse` (the final no-OCR envelope, plus
+  the partial one when pages need OCR) and the A2 `merge`.
+- `normalization_revision()` accepts the OCR receipt's `ocr_options_hash`
+  as the OCR config.
+- A privileged test suite (`tests/docker/run-privileged.sh`) and its CI job.
+
+### Changed
+
+- **Breaking (A2):** `OcrExecution` carries exactly the gateway OCR
+  receipt's signed `profile_key`, `execution_identity`, `ocr_options_hash`
+  and `execution_id`.
+- Parser limits are no longer part of a parser's `config`, so
+  `parse_revision` can be computed before parsing.
+- The `sandbox` extra adds `pyseccomp==0.1.2` (hash-pinned in
+  `requirements/sandbox.txt` for images).
+
 ## [0.1.0] - 2026-10-18
 
 ### Added
