@@ -124,11 +124,22 @@ def test_outputs_within_the_caps_run_to_the_lease(out_fd: int) -> None:
     assert result.killed == "lease"
 
 
+# CPython ignores SIGXFSZ, so the cap surfaces as EFBIG (27) on the write.
+FSIZE_CHILD = """
+import os
+fd = os.open("big", os.O_WRONLY | os.O_CREAT, 0o600)
+try:
+    while True:
+        os.write(fd, b"x" * 65536)
+except OSError as exc:
+    raise SystemExit(7 if exc.errno == 27 else 1)
+"""
+
+
 def test_rlimit_fsize_stops_a_single_file(tmp_path: Path, out_fd: int) -> None:
-    code = "open('big', 'wb').write(b'x' * 200000)"
-    result = run(spec(out_fd, code, max_output_bytes=100000))
-    assert result.returncode is not None and result.returncode != 0
-    assert (tmp_path / "out" / "big").stat().st_size <= 100000
+    result = run(spec(out_fd, FSIZE_CHILD, max_output_bytes=100000))
+    assert result.returncode == 7
+    assert (tmp_path / "out" / "big").stat().st_size == 100000
 
 
 def test_the_filter_applies_to_the_child(out_fd: int) -> None:
@@ -147,7 +158,7 @@ def test_a_lost_child_reports_no_returncode(out_fd: int) -> None:
     child = spec(out_fd, "pass")
     groups: list[int] = []
 
-    def converge(uid: int, *, rounds: int, reaper: Reaper) -> bool:
+    def converge(uid: int, *, rounds: int, reaper: Reaper, pause: float) -> bool:
         reaper.statuses.clear()  # someone else collected it
         return True
 

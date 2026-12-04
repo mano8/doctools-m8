@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import signal
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Final
@@ -98,13 +99,18 @@ def converge(
     *,
     rounds: int,
     reaper: Reaper,
+    pause: float = 0.01,
     scan: Callable[[int], list[int]] = pids_of_uid,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """
     Kill every process of ``uid`` until two consecutive scans find none.
 
-    Returns ``False`` when ``rounds`` scans pass without convergence; the
-    caller then ends the invocation ``containment_failed`` and exits.
+    A round that signals waits ``pause`` seconds before reaping, so a killed
+    process has time to exit: ``rounds`` × ``pause`` bounds how long a
+    population may take to die. Returns ``False`` when ``rounds`` scans pass
+    without convergence; the caller then ends the invocation
+    ``containment_failed`` and exits.
     """
     empty_scans = 0
     for _ in range(rounds):
@@ -118,6 +124,7 @@ def converge(
         empty_scans = 0
         _signal_all(pids, signal.SIGSTOP)
         _signal_all(pids, signal.SIGKILL)
+        sleep(pause)
         reaper.reap()
     return False
 

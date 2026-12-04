@@ -78,8 +78,12 @@ def test_converge_gives_up_after_its_rounds() -> None:
         calls.append(uid)
         return [gone]
 
-    assert not converge(99, rounds=5, reaper=Reaper(), scan=scan)
+    pauses: list[float] = []
+    assert not converge(
+        99, rounds=5, reaper=Reaper(), scan=scan, pause=0.25, sleep=pauses.append
+    )
     assert len(calls) == 5
+    assert pauses == [0.25] * 5  # every signalling round gives the kill time
 
 
 def test_a_reappearing_process_restarts_the_empty_count() -> None:

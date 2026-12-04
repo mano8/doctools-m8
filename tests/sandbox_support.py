@@ -125,7 +125,7 @@ def converge_group(groups: list[int]) -> launch.Converge:
     descendant stays in the child's group.
     """
 
-    def converge(uid: int, *, rounds: int, reaper: Reaper) -> bool:
+    def converge(uid: int, *, rounds: int, reaper: Reaper, pause: float) -> bool:
         for _ in range(rounds):
             reaper.reap()
             try:

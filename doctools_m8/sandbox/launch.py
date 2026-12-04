@@ -267,7 +267,9 @@ def run_child(
         killed = _breach(spec)
         if killed is not None:
             break
-    converged = converge_fn(spec.uid, rounds=spec.kill_rounds, reaper=reaper)
+    converged = converge_fn(
+        spec.uid, rounds=spec.kill_rounds, reaper=reaper, pause=spec.watch_interval
+    )
     if converged:
         while selector.get_map():
             _read_ready(selector, drain, spec.watch_interval)

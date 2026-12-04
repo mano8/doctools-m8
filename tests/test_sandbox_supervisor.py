@@ -359,6 +359,14 @@ def test_an_uncontained_attempt_stops_the_supervisor(
     ("launch", "status"),
     [
         (stub(None, killed="output_bytes", write=write_file("result.json")), "killed"),
+        (
+            stub(
+                None,
+                killed="output_files",
+                write=lambda fd: os.mkdir("result.json", dir_fd=fd),
+            ),
+            "killed",
+        ),
         (stub(1), "failed"),
         (
             stub(
@@ -371,6 +379,7 @@ def test_an_uncontained_attempt_stops_the_supervisor(
     ],
     ids=[
         "killed",
+        "killed-with-invalid-output",
         "failed-without-output",
         "symlink",
         "missing-required",

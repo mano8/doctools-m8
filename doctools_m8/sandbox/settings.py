@@ -10,6 +10,9 @@ retention exceeds the longest lease plus grace plus the outbox TTL, and
 
 The per-cap ceilings are ``SANDBOX_CEILING_<CAP>`` for each requested cap,
 except ``max_stream_bytes``, whose ceiling is ``WORKER_SANDBOX_MAX_STREAM_BYTES``.
+``WORKER_SANDBOX_WATCH_INTERVAL_MS`` paces both the output watchdog and the
+kill-by-uid rounds: convergence may take ``WORKER_SANDBOX_KILL_ROUNDS`` ×
+that interval before it ends ``containment_failed``.
 """
 
 from __future__ import annotations

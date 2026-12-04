@@ -17,8 +17,9 @@ Execution of an admitted invocation, in order:
 2. the private tree is created and the inputs copied and hashed;
 3. the tree is handed to a fresh attempt uid and the child runs
    (:func:`~launch.run_child`) until kill-by-uid convergence;
-4. the tree is taken back, ``/proc/sysvipc`` audited, the outputs validated
-   and published;
+4. the tree is taken back and ``/proc/sysvipc`` audited; a killed child
+   ends ``killed`` and its outputs are discarded unread, otherwise they are
+   validated and published;
 5. the signed status is written, the private tree deleted.
 
 A failure to converge or an IPC finding is ``containment_failed``: the
@@ -499,6 +500,11 @@ class Supervisor:
             )
             raise ContainmentFailed(f"uid {uid} left IPC objects: {findings}")
         status = _classify(run)
+        if status == "killed":
+            # Why it ended is the status; what it left is discarded unread.
+            return self.finish(
+                invocation, status, caps=caps, inputs=inputs, streams=run.streams
+            )
         validation = validate_outputs(
             tree,
             uid,
@@ -518,7 +524,7 @@ class Supervisor:
                 inputs=inputs,
                 streams=run.streams,
             )
-        if status == "killed" or not validation.outputs:
+        if not validation.outputs:
             return self.finish(
                 invocation, status, caps=caps, inputs=inputs, streams=run.streams
             )
