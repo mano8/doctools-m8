@@ -60,8 +60,14 @@ OUTPUT_NAMES: Final[dict[str, frozenset[str]]] = {
 
 REQUIRED_OUTPUTS: Final[dict[str, frozenset[str]]] = {
     "inspect": frozenset({"result.json"}),
-    "parse": frozenset({"result.json"}),
+    "parse": frozenset({"result.json", "document.v1.json.gz"}),
     "merge": frozenset({"result.json", "document.v1.json.gz"}),
     "ffprobe": frozenset({"ffprobe.json"}),
 }
-"""Outputs a successful child must leave; a missing one is ``output_invalid``."""
+"""
+Outputs a successful child must leave; a missing one is ``output_invalid``.
+
+``parse`` always writes the final no-OCR envelope, and also the partial one
+when pages need OCR: the broker takes the partial envelope only when OCR is
+enabled for the run.
+"""
