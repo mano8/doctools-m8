@@ -13,6 +13,7 @@ import dataclasses
 import fcntl
 import json
 import os
+import re
 import shutil
 import stat
 import time
@@ -646,3 +647,44 @@ def test_events_are_json_lines_on_stdout(
     finally:
         sup.close()
     assert capsys.readouterr().out == '{"a": 1, "event": "x"}\n'
+
+
+# -- untrusted requests ----------------------------------------------------------------
+
+
+def test_caps_and_lease_above_the_ceilings_run_and_attest_clamped(
+    make: Callable[..., Harness],
+) -> None:
+    specs: list[ChildSpec] = []
+
+    def launch(spec: ChildSpec, reaper: Reaper) -> ChildRun:
+        specs.append(spec)
+        return stub(0, write=write_file("result.json"))(spec, reaper)
+
+    config = settings(max_lease_seconds=30)
+    h = make(config, launch=launch)
+    greedy = {name: value * 1000 for name, value in SMALL_CAPS.items()}
+    invocation_id = h.submit(
+        {"in.txt": b"x"}, kind="inspect", caps=greedy, lease_seconds=10**6
+    )
+    assert h.sup.turn()
+    ceilings = config.ceilings.model_dump()
+    assert specs[0].caps.model_dump() == ceilings
+    assert specs[0].deadline - time.monotonic() <= 30
+    record = h.status(invocation_id)
+    assert record["status"] == "done" and record["caps"] == ceilings
+    claim = json.loads((h.work / "alpha" / ".claims" / invocation_id).read_bytes())
+    assert claim["lease_until"] - claim["claimed_at"] == 30
+
+
+def test_the_wheel_names_no_deployment() -> None:
+    """Brokers are configuration: no broker name, parent type or global root."""
+    package = Path(supervisor_module.__file__).parents[1]
+    pattern = re.compile(
+        r"document_run|core_job|[\"'](documents|core)[\"']"
+        r"|/work/\.(claims|status|out|exec|admission)"
+    )
+    sources = sorted(package.rglob("*.py"))
+    assert sources
+    for source in sources:
+        assert not pattern.search(source.read_text(encoding="utf-8")), source
