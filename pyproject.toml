@@ -29,8 +29,10 @@ dependencies = [
 [project.optional-dependencies]
 # PdfiumParser / inspect().
 pdf = ["pypdfium2>=4"]
-# The parser sandbox supervisor: the C-03 signed-object implementation.
-sandbox = ["ai-sdk-m8[jobcontext]"]
+# The parser sandbox supervisor: the C-03 signed-object implementation and the
+# libseccomp binding (exact pin; the image installs requirements/sandbox.txt
+# with --require-hashes, since a published extra cannot carry a hash).
+sandbox = ["ai-sdk-m8[jobcontext]", "pyseccomp==0.1.2"]
 # T42a's provenance verifier: the same signed-object implementation.
 provenance = ["ai-sdk-m8[jobcontext]"]
 # Optional Docling parser (placeholder until T65).

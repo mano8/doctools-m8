@@ -1,0 +1,6 @@
+# Hash-locked libseccomp binding of the [sandbox] extra (T42).
+# Sandbox images install this file with `pip install --require-hashes -r`
+# before the package; a published extra can pin the version but not the hash.
+# pyseccomp 0.1.2: MIT, pure-Python ctypes binding to the image's libseccomp.so.2.
+pyseccomp==0.1.2 \
+    --hash=sha256:19177748e1202603ca4b2c41d728916402c018c4fee49dca1e3568ea218b7c23
