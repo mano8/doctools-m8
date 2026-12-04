@@ -24,7 +24,7 @@ import re
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from typing import Annotated, Literal
+from typing import IO, Annotated, Literal
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
@@ -123,31 +123,39 @@ def pdfium_versions() -> dict[str, str]:
     }
 
 
-def _check_regular_file(path: str | os.PathLike[str]) -> None:
+def _open_regular(path: str | os.PathLike[str]) -> IO[bytes]:
+    """
+    Open ``path`` once, as given, and require a regular file.
+
+    The descriptor, not the path, is handed to PDFium: ``PdfDocument`` would
+    resolve a path to an absolute one, which a sandbox child cannot traverse
+    (its private tree lies below the supervisor-only ``.exec``, C-19), and a
+    path checked then reopened could be swapped in between.
+    """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
         raise PdfError("not_a_file", f"cannot open the input: {exc.strerror}") from None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise PdfError("not_a_file", "the input is not a regular file")
-    finally:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
+        raise PdfError("not_a_file", "the input is not a regular file")
+    return os.fdopen(fd, "rb")
 
 
 @contextmanager
 def _open(path: str | os.PathLike[str]) -> Iterator[pdfium.PdfDocument]:
-    _check_regular_file(path)
-    try:
-        document = pdfium.PdfDocument(os.fspath(path))
-    except pdfium.PdfiumError as exc:
-        if exc.err_code == pdfium_c.FPDF_ERR_PASSWORD:
-            raise PdfError("encrypted", "the document needs a password") from None
-        raise PdfError("malformed", "PDFium cannot load the document") from None
-    try:
-        yield document
-    finally:
-        document.close()
+    handle = _open_regular(path)
+    with handle:
+        try:
+            document = pdfium.PdfDocument(handle)
+        except pdfium.PdfiumError as exc:
+            if exc.err_code == pdfium_c.FPDF_ERR_PASSWORD:
+                raise PdfError("encrypted", "the document needs a password") from None
+            raise PdfError("malformed", "PDFium cannot load the document") from None
+        try:
+            yield document
+        finally:
+            document.close()
 
 
 def _version(document: pdfium.PdfDocument) -> str | None:
