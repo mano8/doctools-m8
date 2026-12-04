@@ -114,7 +114,10 @@ def test_the_pseudo_code_shows_the_rules() -> None:
 def test_the_goldens_pin_the_exported_programs() -> None:
     pinned = (GOLDENS / "seccomp.libseccomp-version").read_text().strip()
     if libseccomp_version() != pinned:
-        pytest.skip(f"goldens are for libseccomp {pinned}, not {libseccomp_version()}")
+        message = f"goldens are for libseccomp {pinned}, not {libseccomp_version()}"
+        if os.environ.get("DOCTOOLS_REQUIRE_GOLDENS") == "1":  # the test image
+            pytest.fail(message)
+        pytest.skip(message)
     for architecture in ARCHITECTURES:
         golden = (GOLDENS / f"seccomp-{architecture}.bpf").read_bytes()
         assert export_bpf(architecture) == golden, architecture

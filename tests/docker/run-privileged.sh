@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# The privileged sandbox suite (T42), run in the test image with exactly the
+# D-25 capability set, then a start-up smoke of the real entry point.
+#
+#   tests/docker/run-privileged.sh            # build, suite, smoke
+#
+# Needs Docker and a Docker data root on ext4 or xfs (the smoke's volume).
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+IMAGE="${DOCTOOLS_SANDBOX_TEST_IMAGE:-doctools-m8-sandbox-test}"
+D25=(
+  --read-only --network none --ipc none
+  --cap-drop ALL
+  --cap-add CHOWN --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID --cap-add KILL
+  --security-opt no-new-privileges
+)
+
+docker build -q -f tests/docker/sandbox.Dockerfile -t "$IMAGE" . >/dev/null
+
+echo "== privileged suite"
+docker run --rm "${D25[@]}" \
+  --tmpfs /tmp:rw,exec,mode=1777 \
+  -e DOCTOOLS_SANDBOX_PRIVILEGED=1 -e DOCTOOLS_REQUIRE_GOLDENS=1 \
+  "$IMAGE" \
+  python -m pytest -p no:cacheprovider --no-cov -q -rs \
+  tests/privileged tests/test_sandbox_seccomp.py
+
+echo "== start-up smoke"
+keys="$(mktemp -d)"
+volume="doctools-sandbox-smoke-$$"
+container=""
+cleanup() {
+  [ -n "$container" ] && docker rm -f "$container" >/dev/null 2>&1 || true
+  docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  rm -rf "$keys"
+}
+trap cleanup EXIT
+
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$keys:/keys" \
+  "$IMAGE" python -m doctools_m8.sandbox keygen /keys/seed >/dev/null
+docker volume create "$volume" >/dev/null
+brokers='[{"name":"alpha","uid":4242,"gid":4242,"parent_types":["run"],"volume_bytes":1125899906842624,"volume_inodes":1099511627776}]'
+
+# PID 1 is the supervisor; /dev/mqueue is masked; the volume is the only
+# writable store; the seed and the build manifest are read-only binds.
+container="$(docker run -d "${D25[@]}" \
+  --tmpfs /dev/mqueue:rw,nosuid,nodev,noexec,mode=755 \
+  -v "$volume:/work/alpha" \
+  -v "$keys/seed:/run/secrets/sandbox_attestation_key:ro" \
+  -e SANDBOX_BROKERS="$brokers" \
+  -e SANDBOX_BUILD_MANIFEST_FILE=/src/pyproject.toml \
+  -e SANDBOX_VOLUME_RESERVE_BYTES=0 -e SANDBOX_VOLUME_RESERVE_INODES=0 \
+  "$IMAGE" python -m doctools_m8.sandbox)"
+
+for _ in $(seq 60); do
+  if docker logs "$container" 2>/dev/null | grep -q '"event": "started"'; then
+    break
+  fi
+  if [ "$(docker inspect -f '{{.State.Running}}' "$container")" != "true" ]; then
+    docker logs "$container"
+    echo "the supervisor refused to start" >&2
+    exit 1
+  fi
+  sleep 0.5
+done
+docker logs "$container" | grep '"event": "started"'
+docker stop -t 10 "$container" >/dev/null
+code="$(docker inspect -f '{{.State.ExitCode}}' "$container")"
+if [ "$code" != "0" ]; then
+  docker logs "$container"
+  echo "the supervisor exited $code after SIGTERM" >&2
+  exit 1
+fi
+echo "start-up smoke: started, stopped cleanly"

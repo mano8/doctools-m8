@@ -45,7 +45,7 @@ jobs:
           cache: "pip"
 
       - name: Install dependencies
-        run: pip install -e ".[dev,test]"
+        run: pip install -e ".[dev,test,pdf,sandbox]"
 
       - name: Type check
         run: mypy doctools_m8
@@ -96,7 +96,7 @@ jobs:
           cache: "pip"
 
       - name: Install dependencies
-        run: pip install -e ".[test,dev,pdf]" build
+        run: pip install -e ".[test,dev,pdf,sandbox]" build
 
       - name: Run tests
         run: pytest --cov-fail-under=100
@@ -115,3 +115,14 @@ jobs:
         with:
           project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
           coverage-reports: coverage.xml
+
+  sandbox-privileged:
+    # The parser sandbox under real containment (T42): root with exactly the
+    # D-25 capabilities in the test image, attempt uids, kill-by-uid
+    # convergence, the BPF goldens, then a start-up smoke of the entry point.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Privileged sandbox suite and start-up smoke
+        run: tests/docker/run-privileged.sh
