@@ -99,7 +99,7 @@ def normalization_revision(
     *,
     ocr_profile_key: str | None = None,
     ocr_execution: str | None = None,
-    ocr_config: Config | None = None,
+    ocr_config: Config | str | None = None,
 ) -> str:
     """
     Return the normalization revision of a parsed (and maybe OCR'd) document.
@@ -107,15 +107,18 @@ def normalization_revision(
     With OCR: ``h(parse_revision, ocr_profile_key, ocr_execution_identity,
     ocr_config, document_sha256)``; without: ``h(parse_revision, "no-ocr",
     document_sha256)``. The three OCR arguments are given together or not at
-    all.
+    all. Under amendment A2 the sandbox ``merge`` passes the gateway
+    receipt's ``ocr_options_hash`` string as ``ocr_config``: it is the only
+    signed commitment to the OCR options the sandbox receives.
     """
     ocr = (ocr_profile_key, ocr_execution, ocr_config)
     if all(part is None for part in ocr):
         return revision_hash(parse_rev, _NO_OCR, document_sha)
     if ocr_profile_key is None or ocr_execution is None or ocr_config is None:
         raise ValueError("the OCR profile, execution identity and config go together")
+    config = ocr_config if isinstance(ocr_config, str) else dict(ocr_config)
     return revision_hash(
-        parse_rev, ocr_profile_key, ocr_execution, dict(ocr_config), document_sha
+        parse_rev, ocr_profile_key, ocr_execution, config, document_sha
     )
 
 

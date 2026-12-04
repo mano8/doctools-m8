@@ -80,6 +80,19 @@ def test_normalization_revision_with_and_without_ocr() -> None:
     ) == _h(parse, "ocr-default", identity, {"lang": "en"}, doc)
 
 
+def test_normalization_revision_takes_the_receipt_options_hash() -> None:
+    # A2: the sandbox merge has only the receipt's signed ocr_options_hash.
+    parse = revisions.parse_revision(SOURCE, "pdfium", "4.30", {})
+    doc, identity, options = "ef" * 32, "ab" * 16, "cd" * 32
+    assert revisions.normalization_revision(
+        parse,
+        doc,
+        ocr_profile_key="ocr-default",
+        ocr_execution=identity,
+        ocr_config=options,
+    ) == _h(parse, "ocr-default", identity, options, doc)
+
+
 def test_normalization_revision_needs_every_ocr_input() -> None:
     with pytest.raises(ValueError, match="together"):
         revisions.normalization_revision("a" * 32, "b" * 64, ocr_profile_key="ocr")
