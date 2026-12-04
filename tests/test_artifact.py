@@ -559,12 +559,24 @@ VALID = _write(_document(pages=1, blocks=2))
 def test_mutated_artifacts_only_raise_the_typed_error(
     flips: list[tuple[int, int]], rehash: bool, chunk_bytes: int
 ) -> None:
+    """
+    A mutation raises :class:`ArtifactReadError` or changes nothing read.
+
+    Some bytes carry no data (the gzip header's XFL and OS, the padding bits
+    of the last deflate byte): flipped under a matching digest they yield
+    the same envelope, never other data.
+    """
     data = bytearray(VALID)
     for index, mask in flips:
         data[index] ^= mask
     sha256 = None if rehash else hashlib.sha256(VALID).hexdigest()
-    with pytest.raises(ArtifactReadError):
-        _read(bytes(data), sha256=sha256, limits=ReaderLimits(chunk_bytes=chunk_bytes))
+    limits = ReaderLimits(chunk_bytes=chunk_bytes)
+    try:
+        envelope = _read(bytes(data), sha256=sha256, limits=limits)
+    except ArtifactReadError:
+        return
+    assert rehash
+    assert envelope == _read(VALID)
 
 
 @settings(max_examples=200, deadline=None)

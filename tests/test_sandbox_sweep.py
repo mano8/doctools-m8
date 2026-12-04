@@ -167,9 +167,10 @@ def test_old_temporaries_are_discarded(
     tmp_path: Path, fds: VolumeFds, config: SandboxSettings
 ) -> None:
     root = tmp_path / "alpha"
-    for tree in (".claims", ".status", ".out", ".exec", ".admission"):
+    trees = (".claims", ".status", ".out", ".exec", ".admission")
+    for tree in trees:
         (root / tree / ".tmp-1").write_bytes(b"")
-    now = (root / ".claims" / ".tmp-1").stat().st_ctime
+    now = max((root / tree / ".tmp-1").stat().st_ctime for tree in trees)
     assert sweep(fds, config, ME, now).removed["temporaries"] == []
     report = sweep(fds, config, ME, now + LEASE_GRACE_SECONDS)
     assert sorted(report.removed["temporaries"]) == [
