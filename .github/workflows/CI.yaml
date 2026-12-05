@@ -120,7 +120,13 @@ jobs:
     # The parser sandbox under real containment (T42): root with exactly the
     # D-25 capabilities in the test image, attempt uids, kill-by-uid
     # convergence, the BPF goldens, then a start-up smoke of the entry point.
-    runs-on: ubuntu-latest
+    # Run natively on both supported architectures: the per-child filter
+    # cannot be exercised under emulation.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ["ubuntu-latest", "ubuntu-24.04-arm"]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

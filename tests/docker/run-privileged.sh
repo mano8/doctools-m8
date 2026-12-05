@@ -18,6 +18,16 @@ D25=(
 
 docker build -q -f tests/docker/sandbox.Dockerfile -t "$IMAGE" . >/dev/null
 
+work="$(mktemp -d)"
+volume="doctools-sandbox-smoke-$$"
+container=""
+cleanup() {
+  [ -n "$container" ] && docker rm -f "$container" >/dev/null 2>&1 || true
+  docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
 echo "== privileged suite"
 # Every writable mount is root-owned and not world-writable, as the start-up
 # allowlist demands; /work/alpha and /work/beta are two separate filesystems
@@ -30,18 +40,17 @@ docker run --rm "${D25[@]}" \
   -e DOCTOOLS_SANDBOX_PRIVILEGED=1 -e DOCTOOLS_REQUIRE_GOLDENS=1 \
   "$IMAGE" \
   python -m pytest -p no:cacheprovider --no-cov -q -rs \
-  tests/privileged tests/test_sandbox_seccomp.py
+  tests/privileged tests/test_sandbox_seccomp.py 2>&1 | tee "$work/suite.log"
+# A child's stdout/stderr go to supervisor pipes and are discarded, never to
+# the container log: the flood test's canary must not appear anywhere here.
+if grep -q "flood-canary-7d3f" "$work/suite.log"; then
+  echo "a child's stream reached the container log" >&2
+  exit 1
+fi
 
 echo "== start-up smoke"
-keys="$(mktemp -d)"
-volume="doctools-sandbox-smoke-$$"
-container=""
-cleanup() {
-  [ -n "$container" ] && docker rm -f "$container" >/dev/null 2>&1 || true
-  docker volume rm -f "$volume" >/dev/null 2>&1 || true
-  rm -rf "$keys"
-}
-trap cleanup EXIT
+keys="$work/keys"
+mkdir "$keys"
 
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$keys:/keys" \
   "$IMAGE" python -m doctools_m8.sandbox keygen /keys/seed >/dev/null

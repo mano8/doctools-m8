@@ -519,6 +519,39 @@ def test_a_stream_flood_is_bounded(deploy: Callable[..., Deployment]) -> None:
     }
 
 
+FLOOD = """
+import os, sys
+line = sys.argv[1][::-1].encode() + b"\\n"
+block = line * (65536 // len(line))
+for fd in (1, 2):
+    sent = 0
+    while sent < 1 << 30:
+        sent += os.write(fd, block)
+open("result.json", "w").write("{}")
+"""
+REVERSED_CANARY = "f3d7-yranac-doolf"
+"""Reversed here, so only a leaked stream can spell it; the runner greps for it."""
+
+
+def test_a_gibibyte_flood_never_reaches_the_supervisor_streams(
+    deploy: Callable[..., Deployment], capfd: pytest.CaptureFixture[str]
+) -> None:
+    d = deploy(hostile(FLOOD, REVERSED_CANARY))
+    invocation_id = d.submit({"in.txt": b"x"}, kind="inspect")
+    assert d.sup.turn()
+    record = d.status(invocation_id)
+    assert record["status"] == "done"
+    assert record["streams"] == {
+        "stdout_bytes": CAPS["max_stream_bytes"],
+        "stderr_bytes": CAPS["max_stream_bytes"],
+        "truncated": True,
+    }
+    out, err = capfd.readouterr()  # the supervisor's fds 1 and 2: the container log
+    canary = REVERSED_CANARY[::-1]
+    assert canary not in out and canary not in err
+    d.contained()
+
+
 IPC = """
 import ctypes, json
 libc = ctypes.CDLL(None, use_errno=True)
