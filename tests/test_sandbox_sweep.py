@@ -66,7 +66,7 @@ def claim(fds: VolumeFds, name: str, claimed_at: int = T0) -> None:
 
 def entries(root: Path, name: str) -> None:
     (root / ".exec" / name / "out").mkdir(parents=True)
-    os.chmod(root / ".exec" / name, 0o500)  # attempt-owned shape
+    os.chmod(root / ".exec" / name, 0o710)  # the shape while a child runs
     (root / ".status" / name).write_bytes(b"{}")
     (root / ".out" / name).mkdir()
     (root / ".out" / name / "result.json").write_bytes(b"{}")

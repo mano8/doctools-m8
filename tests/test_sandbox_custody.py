@@ -181,7 +181,11 @@ def test_a_failed_directory_sync_is_storage_exhausted(
 def test_hand_over_and_take_back(tmp_path: Path, tree: PrivateTree) -> None:
     root = tmp_path / ".exec" / "inv"
     hand_over(tree, UID, os.getgid())
-    assert (mode(root), mode(root / "out")) == (0o500, 0o700)
+    assert (mode(root), mode(root / "out")) == (0o710, 0o700)
+    assert (root.stat().st_uid, (root / "out").stat().st_uid) == (
+        ME.supervisor_uid,
+        UID,
+    )
     take_back(tree, ME)
     assert (mode(root), mode(root / "out")) == (0o700, 0o700)
 

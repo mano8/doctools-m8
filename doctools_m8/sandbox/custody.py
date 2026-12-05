@@ -3,9 +3,8 @@ Custody of one invocation: the private execution tree and the outbox (C-19).
 
 * :func:`create_tree` makes ``.exec/<invocation_id>/`` (``0700``) with
   ``in/`` (``0755``) and ``out/`` (``0700``), all supervisor-owned, and keeps
-  a descriptor on each: every later step works through them, so a child that
-  renames ``out/`` (it owns the invocation directory while it runs) changes
-  nothing the supervisor reads.
+  a descriptor on each: every later step works through them, never through
+  a path the child could have changed.
 * :func:`copy_inputs` copies each inbox input exactly once into a fresh
   root-owned ``in/<name>`` (``0444``), hashing as it writes; the digests of
   these private copies are what the status attests.
@@ -182,11 +181,17 @@ def copy_inputs(
 
 
 def hand_over(tree: PrivateTree, uid: int, gid: int) -> None:
-    """``out/`` → attempt ``0700``, then the invocation directory → attempt ``0500``."""
+    """
+    ``out/`` → attempt ``0700``; the invocation directory → ``supervisor:gid`` ``0710``.
+
+    The invocation directory stays supervisor-owned: an owner may ``chmod``,
+    so an attempt-owned one would let the child write beside ``out/``, where
+    no watchdog or cap counts its bytes or inodes.
+    """
     os.fchmod(tree.out_fd, EXEC_DIR_MODE)
     os.fchown(tree.out_fd, uid, gid)
     os.fchmod(tree.root_fd, EXEC_RUN_MODE)
-    os.fchown(tree.root_fd, uid, gid)
+    os.fchown(tree.root_fd, -1, gid)
 
 
 def take_back(tree: PrivateTree, me: Identity) -> None:

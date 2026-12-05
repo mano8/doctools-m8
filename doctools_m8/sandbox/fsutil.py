@@ -305,8 +305,8 @@ def remove_entry(parent_fd: int, name: str, uid: int, gid: int) -> bool:
     Delete ``name`` below ``parent_fd``, recursively and descriptor-relatively.
 
     A directory is first re-owned to ``uid:gid`` and made ``0700`` (an
-    attempt-owned ``0500`` tree cannot be emptied otherwise, and the
-    supervisor holds no ``DAC_OVERRIDE``). Symlinks are unlinked, never
+    attempt-owned ``out/`` or a ``0710`` invocation directory cannot be
+    emptied otherwise, and the supervisor holds no ``DAC_OVERRIDE``). Symlinks are unlinked, never
     followed. Returns whether anything was removed.
     """
     check_name(name)

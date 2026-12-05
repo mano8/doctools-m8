@@ -77,8 +77,12 @@ RECORD_MODE: Final = 0o440
 """Claim, status, ``state.json`` and outbox files: ``supervisor:broker``."""
 OUTBOX_DIR_MODE: Final = 0o550
 EXEC_DIR_MODE: Final = 0o700
-EXEC_RUN_MODE: Final = 0o500
-"""The invocation directory's mode while its child runs (attempt-owned)."""
+EXEC_RUN_MODE: Final = 0o710
+"""
+The invocation directory's mode while its child runs: ``supervisor:<attempt
+gid>``. The child only searches it to reach ``../in``; not owning it, it can
+neither ``chmod`` it nor create anything beside ``out/``.
+"""
 EXEC_IN_MODE: Final = 0o755
 PRIVATE_INPUT_MODE: Final = 0o444
 
