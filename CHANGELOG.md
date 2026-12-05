@@ -6,8 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
+The first functional release: the core models, revisions and envelope, the
+PDF and plain-text parsers, the C-19 parser sandbox supervisor and the
+provenance verifier. `0.1.0` was the empty scaffold.
+
 ### Added
 
+- Core models and protocols: `ParsedDocument`, `Page`, `Block`, `Chunk`,
+  `ExtractionResult` with per-field `Provenance`; `DocumentParser`,
+  `Chunker`, `OcrProvider`, `EmbeddingProvider`, `RerankProvider` and
+  `MetadataExtractor`.
+- `doctools_m8.revisions`: JCS-canonical SHA-256 revision identities
+  (`parse_revision`, `document_sha256`, `ocr_execution_identity`,
+  `normalization_revision`, `chunk_revision`, `embedding_space_id`,
+  `index_revision`) and the pinned OCR execution identity.
+- `doctools_m8.artifact`: the deterministic `document.v1.json.gz` envelope
+  and `chunks.v1.jsonl.gz` writers, and their bounded readers — size and
+  SHA-256 verified while streaming, one gzip member only, bounded inflate
+  steps, a pure-Python incremental JSON decoder whose depth, string, number,
+  member, item, key, text, page, block and chunk limits trip before
+  allocation, a wall-clock bound, and count and identity checks.
 - `doctools_m8.pdf` (extra `pdf`): `inspect()` (text layer and ink per page,
   bounded rendering), `PdfiumParser` and `split_blocks`; the input is opened
   by descriptor and must be a regular file. `doctools_m8.text`:
@@ -51,42 +71,37 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `read_partial_envelope()` reads and verifies the unmerged partial envelope
   of one run attempt, for the OCR merge.
 - `normalization_revision()` accepts the OCR receipt's `ocr_options_hash`
-  as the OCR config.
+  as the OCR config, and `OcrExecution` carries exactly the gateway OCR
+  receipt's signed `profile_key`, `execution_identity`, `ocr_options_hash`
+  and `execution_id` (amendment A2).
 - A privileged test suite, a pinned-`ffprobe` suite and deployment scenarios
   (`tests/docker/run-privileged.sh`), and their CI job on x86_64 and arm64.
 
 ### Changed
 
-- **Breaking (A2):** `OcrExecution` carries exactly the gateway OCR
-  receipt's signed `profile_key`, `execution_identity`, `ocr_options_hash`
-  and `execution_id`.
-- Parser limits are no longer part of a parser's `config`, so
-  `parse_revision` can be computed before parsing.
-- The `sandbox` and `provenance` extras require
+- The `sandbox` and `provenance` extras, unbounded in `0.1.0`, require
   `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`.
 - The `test` extra adds `pyseccomp==0.1.2` (hash-pinned in
   `requirements/sandbox.txt` for the test image), which regenerates the
   pinned seccomp programs (`python -m tests.seccomp_build`); the runtime
   needs no seccomp binding.
+- The release workflow builds the SPDX SBOM from the built wheel installed
+  with its `pdf`, `sandbox` and `provenance` extras, checks that it declares
+  `doctools-m8` at the release version under `Apache-2.0` (the wheel's
+  `License-Expression`), attaches it, and only then publishes to PyPI.
+
+- PyPI metadata gains the project URLs (repository, changelog, issue
+  tracker), and the README's links are absolute so they work on PyPI.
+
+### Fixed
+
+- The `0.1.0` SBOM scanned the checkout, so it listed only the workflow
+  files' GitHub Actions and declared neither the package nor its licence.
 
 ## [0.1.0] - 2026-10-18
 
 ### Added
 
-- Core models and protocols: `ParsedDocument`, `Page`, `Block`, `Chunk`,
-  `ExtractionResult` with per-field `Provenance`; `DocumentParser`,
-  `Chunker`, `OcrProvider`, `EmbeddingProvider`, `RerankProvider` and
-  `MetadataExtractor`.
-- `doctools_m8.revisions`: JCS-canonical SHA-256 revision identities
-  (`parse_revision`, `document_sha256`, `ocr_execution_identity`,
-  `normalization_revision`, `chunk_revision`, `embedding_space_id`,
-  `index_revision`) and the pinned OCR execution identity.
-- `doctools_m8.artifact`: the deterministic `document.v1.json.gz` envelope
-  and `chunks.v1.jsonl.gz` writers, and their bounded readers — size and
-  SHA-256 verified while streaming, one gzip member only, bounded inflate
-  steps, a pure-Python incremental JSON decoder whose depth, string, number,
-  member, item, key, text, page, block and chunk limits trip before
-  allocation, a wall-clock bound, and count and identity checks.
 - Repository scaffold: hatchling packaging, empty `doctools_m8` package with
   `__version__`, ruff / mypy strict / bandit / pip-audit / pytest (100%
   coverage) CI, PyPI Trusted Publishing release workflow with an SPDX SBOM
@@ -94,3 +109,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   configuration. Licensed Apache-2.0. Core dependencies are `pydantic` only;
   `pdf`, `sandbox`, `provenance` and `docling` extras are declared as
   placeholders for later waves.
+
+[Unreleased]: https://github.com/mano8/doctools-m8/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/mano8/doctools-m8/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/mano8/doctools-m8/releases/tag/v0.1.0
