@@ -29,14 +29,17 @@ dependencies = [
 [project.optional-dependencies]
 # PdfiumParser / inspect().
 pdf = ["pypdfium2>=4"]
-# The parser sandbox supervisor: the C-03 signed-object implementation.
+# The parser sandbox supervisor: the C-03 signed-object implementation. Its
+# seccomp programs ship in the package; only the tests regenerate them.
 sandbox = ["ai-sdk-m8[jobcontext]"]
 # T42a's provenance verifier: the same signed-object implementation.
 provenance = ["ai-sdk-m8[jobcontext]"]
 # Optional Docling parser (placeholder until T65).
 docling = []
-test = ["pytest>=8.0", "pytest-cov>=6.0", "coverage>=7.0", "pyyaml>=6.0",
-        "types-PyYAML"]
+# pyseccomp regenerates the pinned seccomp programs for comparison (exact pin;
+# the test image installs requirements/sandbox.txt with --require-hashes).
+test = ["pytest>=8.0", "pytest-cov>=6.0", "coverage>=7.0", "hypothesis>=6.100",
+        "pyyaml>=6.0", "types-PyYAML", "pyseccomp==0.1.2"]
 dev = ["ruff>=0.9.0", "mypy>=1.14.0", "bandit>=1.8.0"]
 
 [tool.hatch.build.targets.wheel]
@@ -66,6 +69,11 @@ known-first-party = ["doctools_m8"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
+
+[[tool.mypy.overrides]]
+# It ships no type information; every call site is wrapped and tested.
+module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
