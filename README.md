@@ -97,15 +97,15 @@ deploying service owns the brokers, their uids and the container.
 the AI gateway signed. It needs no seed, reads no file and never compares a
 time; signatures go through `ai_sdk_m8.signed`.
 
-* `verify_attestation(record, *, public_keys, expected_parent)` verifies one
+- `verify_attestation(record, *, public_keys, expected_parent)` verifies one
   status record (its bytes or `{record, kid, sig}`) under the
   `m8.doctools.sandbox-attestation.v1` domain, requires the expected parent
   and `done`, and returns an `Attestation`.
-* `read_parse_plan(parse, result)` checks a `parse`'s `result.json` bytes
+- `read_parse_plan(parse, result)` checks a `parse`'s `result.json` bytes
   against their attested digest, decodes them within fixed limits and
   returns the OCR plan, from which the caller recomputes `ocr_options_hash`
   (`OcrOptions.pages` = each planned page minus one).
-* `verify_document_chain(attestations, receipts, *, expected, parse_result,
+- `verify_document_chain(attestations, receipts, *, expected, parse_result,
   sandbox_keys, gateway_receipt_keys)` enforces the stage graph of one
   document-run attempt. That is at most one `inspect` and exactly one `parse`
   of the source with the run's `object_id` and `ocr_enabled`. When that
