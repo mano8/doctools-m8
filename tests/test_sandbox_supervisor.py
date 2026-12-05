@@ -588,6 +588,20 @@ def test_the_sweep_runs_once_per_interval(make: Callable[..., Harness]) -> None:
     assert len(h.events) == 1 and h.tree(".status") == ["orphan"]
 
 
+def test_turns_and_sweeps_hold_no_descriptor(make: Callable[..., Harness]) -> None:
+    # Idle turns rescan the inbox every half second for the supervisor's life.
+    h = make(launch=stub(0, write=write_file("result.json")))
+    h.submit({"in.txt": b"x"}, kind="inspect")
+    h.submit({"in.txt": b"x"}, kind="inspect", parent_id="run-2")
+    assert h.sup.turn() and h.sup.turn()
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(50):
+        assert not h.sup.turn()  # both entries are consumed: scanned, skipped
+        h.sup._next_sweep = 0.0
+        h.sup.sweep_due()
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
 def test_a_stop_request_ends_the_turn(make: Callable[..., Harness]) -> None:
     h = make(launch=never)
     h.submit({"in.txt": b"x"})

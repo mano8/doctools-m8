@@ -63,6 +63,18 @@ def test_open_dir_refuses_symlinks_files_and_missing(
     assert sorted(list_dir(dir_fd)) == ["file", "link", "real"]
 
 
+def test_listing_leaks_no_descriptor_and_can_repeat(
+    tmp_path: Path, dir_fd: int
+) -> None:
+    # The supervisor lists its inbox every turn and out/ every watch interval.
+    for name in ("a", "b"):
+        (tmp_path / name).touch()
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(200):
+        assert sorted(list_dir(dir_fd)) == ["a", "b"]
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
 def test_open_dir_reraises_other_errors(
     dir_fd: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:

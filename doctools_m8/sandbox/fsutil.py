@@ -93,9 +93,15 @@ def open_dir(parent_fd: int, name: str) -> int:
 
 
 def list_dir(dir_fd: int) -> list[str]:
-    """The names in ``dir_fd`` (without ``.``/``..``), read through a dup."""
-    with os.scandir(os.dup(dir_fd)) as entries:
-        return [entry.name for entry in entries]
+    """
+    The names in ``dir_fd``, without ``.`` and ``..``.
+
+    ``os.listdir`` reads through its own duplicate, closes it and rewinds,
+    so ``dir_fd`` stays open, can be listed again, and no descriptor leaks
+    (the supervisor lists its inbox every turn and ``out/`` every watch
+    interval).
+    """
+    return os.listdir(dir_fd)
 
 
 def open_regular(dir_fd: int, name: str) -> tuple[int, os.stat_result]:
