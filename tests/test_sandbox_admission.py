@@ -133,6 +133,20 @@ def test_live_claim_quota(
     assert isinstance(run(volume_fd, config, entry, now=later), Admitted)
 
 
+def test_a_finished_invocation_no_longer_counts_live(
+    tmp_path: Path, volume_fd: int, config: SandboxSettings
+) -> None:
+    # Live means in flight: a written status ends it before its lease does.
+    first = keyed("p1")
+    for entry in (first, keyed("p2")):
+        assert isinstance(run(volume_fd, config, entry), Admitted)
+    third = keyed("p3")
+    assert run(volume_fd, config, third) == Refused("quota_exceeded")
+    (tmp_path / "alpha" / ".status" / first.invocation_id).write_bytes(b"{}")
+    assert isinstance(run(volume_fd, config, third), Admitted)
+    assert state(tmp_path)["live_claims"] == 2  # p2 and p3 are in flight
+
+
 def test_tombstone_quota(tmp_path: Path, config: SandboxSettings) -> None:
     capped = settings(max_tombstones_per_broker=2, max_live_claims_per_broker=10)
     volume(tmp_path, capped)

@@ -6,7 +6,8 @@ An invocation of broker ``b`` is admitted only while holding
 skips that broker for this turn. Under the lock, in this order:
 
 1. read every claim record in ``.claims/`` and ``statvfs`` the volume;
-2. check the live-claim and tombstone quotas;
+2. check the live-claim quota (claims in flight: lease running, no status
+   yet) and the tombstone quota;
 3. check the per-parent limit and the ordinal cap;
 4. check capacity against every outstanding reservation and the reserve;
 5. publish the complete claim atomically (``EEXIST``: consumed);
@@ -244,6 +245,21 @@ def outstanding(
     )
 
 
+def _in_flight(
+    volume_fd: int, view: ClaimView, settings: SandboxSettings, now: int
+) -> bool:
+    """
+    A live claim: its lease is running and no status has ended it.
+
+    A finished invocation stays bounded by the tombstone quota and by its
+    reservation until its storage is reclaimed; only work in flight counts
+    against ``SANDBOX_MAX_LIVE_CLAIMS_PER_BROKER``.
+    """
+    if now >= view.lease_until(settings):
+        return False
+    return not _exists(volume_fd, STATUS, view.invocation_id)
+
+
 @dataclass(frozen=True)
 class _State:
     live: int
@@ -264,7 +280,7 @@ def _measure(
     vfs = os.statvfs(volume_fd)
     held_bytes = held_inodes = live = 0
     for view in views:
-        if now < view.lease_until(settings):
+        if _in_flight(volume_fd, view, settings, now):
             live += 1
         if outstanding(volume_fd, view, settings, now):
             reservation = view.record.reservation if view.record else ceiling
