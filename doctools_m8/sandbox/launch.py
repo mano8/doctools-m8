@@ -12,7 +12,9 @@ and ``exec`` it lowers its rlimits (``AS``, ``CPU``, ``FSIZE`` =
 The supervisor then drains both streams (counted up to ``max_stream_bytes``
 and discarded; never logged), polls ``out/`` every watch interval (bytes and
 entry count, walked through the held descriptor), and kills at the lease or
-on a cap breach. Whatever ends the run, :func:`~procs.converge` kills every
+on a cap breach. A child the kernel ended with ``SIGXFSZ`` (``RLIMIT_FSIZE``:
+a native binary such as ``ffprobe`` does not survive it) breached the
+output cap too. Whatever ends the run, :func:`~procs.converge` kills every
 process of the uid before this function returns, so the outputs never
 change afterwards.
 """
@@ -23,6 +25,7 @@ import contextlib
 import os
 import resource
 import selectors
+import signal
 import stat
 import subprocess  # nosec B404 - the child launcher; argv never comes from the inbox
 import time
@@ -246,6 +249,39 @@ def _start(spec: ChildSpec) -> subprocess.Popen[bytes]:
         raise LaunchError(f"cannot start the child: {exc}") from None
 
 
+def _pipes(process: subprocess.Popen[bytes]) -> selectors.DefaultSelector:
+    """The child's two streams, non-blocking, on a selector of their own."""
+    selector = selectors.DefaultSelector()
+    for name, maybe in (("stdout", process.stdout), ("stderr", process.stderr)):
+        pipe = cast("IO[bytes]", maybe)  # PIPE was requested, so never None
+        fd = os.dup(pipe.fileno())
+        pipe.close()
+        os.set_blocking(fd, False)
+        selector.register(fd, selectors.EVENT_READ, name)
+    return selector
+
+
+def _watch(
+    pid: int,
+    spec: ChildSpec,
+    reaper: Reaper,
+    selector: selectors.BaseSelector,
+    drain: _Drain,
+    clock: Callable[[], float],
+) -> KillReason | None:
+    """Drain and poll until the child exits, its lease ends or it breaches a cap."""
+    while pid not in reaper.statuses:
+        remaining = spec.deadline - clock()
+        if remaining <= 0:
+            return "lease"
+        _read_ready(selector, drain, min(spec.watch_interval, remaining))
+        reaper.reap()
+        killed = _breach(spec)
+        if killed is not None:
+            return killed
+    return None
+
+
 def run_child(
     spec: ChildSpec,
     reaper: Reaper,
@@ -256,24 +292,8 @@ def run_child(
     """Run ``spec``'s child to its end, kill every process of its uid, report."""
     process = _start(spec)
     drain = _Drain(spec.caps.max_stream_bytes, {"stdout": 0, "stderr": 0})
-    selector = selectors.DefaultSelector()
-    for name, maybe in (("stdout", process.stdout), ("stderr", process.stderr)):
-        pipe = cast("IO[bytes]", maybe)  # PIPE was requested, so never None
-        fd = os.dup(pipe.fileno())
-        pipe.close()
-        os.set_blocking(fd, False)
-        selector.register(fd, selectors.EVENT_READ, name)
-    killed: KillReason | None = None
-    while process.pid not in reaper.statuses:
-        remaining = spec.deadline - clock()
-        if remaining <= 0:
-            killed = "lease"
-            break
-        _read_ready(selector, drain, min(spec.watch_interval, remaining))
-        reaper.reap()
-        killed = _breach(spec)
-        if killed is not None:
-            break
+    selector = _pipes(process)
+    killed = _watch(process.pid, spec, reaper, selector, drain, clock)
     converged = converge_fn(
         spec.uid, rounds=spec.kill_rounds, reaper=reaper, pause=spec.watch_interval
     )
@@ -286,6 +306,8 @@ def run_child(
     selector.close()
     status = reaper.statuses.pop(process.pid, None)
     process.returncode = None if status is None else os.waitstatus_to_exitcode(status)
+    if killed is None and process.returncode == -signal.SIGXFSZ:
+        killed = "output_bytes"  # the kernel enforced the cap a write reached
     return ChildRun(
         returncode=process.returncode,
         killed=killed,

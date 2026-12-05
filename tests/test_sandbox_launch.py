@@ -142,6 +142,18 @@ def test_rlimit_fsize_stops_a_single_file(tmp_path: Path, out_fd: int) -> None:
     assert (tmp_path / "out" / "big").stat().st_size == 100000
 
 
+def test_death_by_sigxfsz_is_an_output_breach(tmp_path: Path, out_fd: int) -> None:
+    # A native binary keeps SIGXFSZ's default action: the write at the cap
+    # kills it, and the file stops at exactly the cap the watchdog allows.
+    code = (
+        "import signal\nsignal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n" + FSIZE_CHILD
+    )
+    result = run(spec(out_fd, code, max_output_bytes=100000))
+    assert result.returncode == -signal.SIGXFSZ
+    assert result.killed == "output_bytes"
+    assert (tmp_path / "out" / "big").stat().st_size == 100000
+
+
 def test_the_filter_applies_to_the_child(out_fd: int) -> None:
     code = "import os, sys\ntry:\n    os.setsid()\nexcept PermissionError:\n    sys.exit(5)\n"
     assert run(spec(out_fd, code)).returncode == 5
