@@ -23,11 +23,11 @@ import os
 import resource
 import selectors
 import stat
-import subprocess
+import subprocess  # nosec B404 - the child launcher; argv never comes from the inbox
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import IO, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -220,7 +220,7 @@ def _breach(spec: ChildSpec) -> KillReason | None:
 
 def _start(spec: ChildSpec) -> subprocess.Popen[bytes]:
     try:
-        return subprocess.Popen(  # noqa: S603 - argv is built by the supervisor
+        return subprocess.Popen(  # noqa: S603  # nosec B603 - argv is built by the supervisor
             list(spec.argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -250,8 +250,8 @@ def run_child(
     process = _start(spec)
     drain = _Drain(spec.caps.max_stream_bytes, {"stdout": 0, "stderr": 0})
     selector = selectors.DefaultSelector()
-    for name, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
-        assert pipe is not None  # noqa: S101 - PIPE was requested
+    for name, maybe in (("stdout", process.stdout), ("stderr", process.stderr)):
+        pipe = cast("IO[bytes]", maybe)  # PIPE was requested, so never None
         fd = os.dup(pipe.fileno())
         pipe.close()
         os.set_blocking(fd, False)

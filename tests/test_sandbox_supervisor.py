@@ -251,6 +251,8 @@ def test_the_ffprobe_argv_pins_the_demuxer_and_protocol() -> None:
     assert argv[argv.index("-protocol_whitelist") + 1] == "file"
     assert argv[argv.index("-f") + 1] == argv[argv.index("-format_whitelist") + 1]
     assert argv[argv.index("-o") + 1] == "ffprobe.json"
+    with pytest.raises(LaunchError, match="pinned"):  # never reached: unavailable
+        _child_argv(parsed, config.ceilings, settings())
 
 
 # -- ends without a child --------------------------------------------------------

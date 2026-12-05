@@ -138,7 +138,8 @@ def _child_argv(
     manifest: JobManifest, caps: Caps, settings: SandboxSettings
 ) -> list[str]:
     if manifest.kind == "ffprobe":
-        assert settings.ffprobe_path is not None  # noqa: S101 - checked by the caller
+        if settings.ffprobe_path is None:  # the caller ended it ``unavailable``
+            raise LaunchError("ffprobe has no pinned binary")
         name = manifest.inputs[0]
         demuxer = FFPROBE_EXTENSIONS[name.removeprefix("in.")]
         return [

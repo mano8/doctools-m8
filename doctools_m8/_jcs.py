@@ -131,9 +131,9 @@ def _shortest_digits(value: float) -> tuple[str, int]:
     _, digit_tuple, exponent = Decimal(repr(value)).as_tuple()
     digits = "".join(map(str, digit_tuple)).lstrip("0")
     stripped = digits.rstrip("0")
-    assert isinstance(exponent, int)  # finite, so never 'n'/'N'/'F'
-    exponent += len(digits) - len(stripped)
-    return stripped, exponent + len(stripped)
+    shift = int(exponent)  # finite, so never 'n'/'N'/'F' (int() would raise)
+    shift += len(digits) - len(stripped)
+    return stripped, shift + len(stripped)
 
 
 def _es_layout(digits: str, n: int) -> str:

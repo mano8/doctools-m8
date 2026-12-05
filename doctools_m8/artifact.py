@@ -542,7 +542,8 @@ def _check_schema_version(value: object) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ArtifactReadError("schema_invalid", "the artifact is not a JSON object")
     version = value.get("schema_version")
-    if type(version) is not int or version != SCHEMA_VERSION:
+    exact_int = isinstance(version, int) and not isinstance(version, bool)
+    if not exact_int or version != SCHEMA_VERSION:
         raise ArtifactReadError(
             "artifact_unsupported", f"unsupported schema_version {version!r}"
         )
