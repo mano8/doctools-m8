@@ -135,7 +135,7 @@ class Deployment:
             signer=SIGNER,
             runtime=RUNTIME,
             me=ROOT,
-            install_filter=seccomp.install(seccomp.export_bpf()),
+            install_filter=seccomp.install(seccomp.load_program()),
             work_root=str(work),
             hooks=Hooks(launch=recorded, log=self.events.append),
         )

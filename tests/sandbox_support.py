@@ -9,7 +9,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from doctools_m8.sandbox import launch
 from doctools_m8.sandbox.layout import Identity, provision
@@ -67,6 +67,19 @@ def volume(work: Path, config: SandboxSettings) -> None:
         provision(str(work), entry, ME)
 
 
+OCR_EXECUTION: Final = {
+    "profile_key": "ocr-default",
+    "execution_identity": "d" * 32,
+    "ocr_options_hash": "c" * 64,
+    "execution_id": "12345678-1234-4234-8234-123456789abc",
+}
+PARAMS: Final[dict[str, dict[str, Any]]] = {
+    "parse": {"object_id": "obj-1", "ocr_enabled": True},
+    "merge": {"ocr_execution": OCR_EXECUTION},
+}
+"""Amendment A2's ``params`` per kind; ``inspect`` and ``ffprobe`` take none."""
+
+
 def manifest(
     *,
     kind: str = "parse",
@@ -89,8 +102,9 @@ def manifest(
         "lease_seconds": lease_seconds,
         "produced_at": "2026-12-03T10:00:00Z",
     }
-    if kind in ("parse", "merge"):
-        body["envelope"] = {"object_id": "obj-1"}
+    params = PARAMS.get(kind)
+    if params is not None:
+        body["params"] = params
     body.update(extra)
     return body
 

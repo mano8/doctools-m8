@@ -55,7 +55,7 @@ def child_argv(
         inputs=manifest.inputs,
         caps=caps,
         parent=manifest.parent,
-        envelope=manifest.envelope,
+        params=manifest.params,
         produced_at=manifest.produced_at,
     )
     return [

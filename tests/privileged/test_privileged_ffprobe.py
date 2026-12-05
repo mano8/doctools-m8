@@ -145,5 +145,6 @@ def test_the_output_cap_kills_ffprobe_and_nothing_is_published(
     assert d.sup.turn()
     record = d.status(invocation_id)
     assert (record["status"], record["outputs"]) == ("killed", [])
+    assert record["kill_reason"] == "output_bytes"
     assert not (d.alpha / ".out" / invocation_id).exists()
     d.contained()

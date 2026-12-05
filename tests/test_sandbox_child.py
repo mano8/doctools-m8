@@ -8,7 +8,6 @@ is driven directly.
 
 from __future__ import annotations
 
-import base64
 import gzip
 import hashlib
 import json
@@ -17,13 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ai_sdk_m8.signed import (
-    Domain,
-    derive_kid,
-    generate_seed,
-    public_key_from_seed,
-    sign_object,
-)
 
 from doctools_m8._jcs import canonicalize
 from doctools_m8.artifact import (
@@ -45,7 +37,6 @@ from doctools_m8.sandbox._child import (
     main,
     run,
 )
-from doctools_m8.sandbox.manifest import EnvelopeParams
 from doctools_m8.sandbox.statuses import MERGE_INPUTS
 from tests.pdf_factory import make_pdf
 from tests.sandbox_support import SMALL_CAPS
@@ -53,7 +44,18 @@ from tests.sandbox_support import SMALL_CAPS
 FIXTURES = Path(__file__).parent / "fixtures"
 PARENT = {"type": "run", "id": "run-1", "attempt": 1}
 PRODUCED_AT = "2026-12-03T10:00:00Z"
-PARTIAL_IN, OCR_IN, RECEIPT_IN = MERGE_INPUTS
+PARTIAL_IN, OCR_IN = MERGE_INPUTS
+EXECUTION = {
+    "profile_key": "ocr-default",
+    "execution_identity": "d" * 32,
+    "ocr_options_hash": "c" * 64,
+    "execution_id": "12345678-1234-4234-8234-123456789abc",
+}
+PARAMS: dict[str, Any] = {
+    "inspect": None,
+    "parse": {"object_id": "obj-1", "ocr_enabled": True},
+    "merge": {"ocr_execution": EXECUTION},
+}
 
 
 @pytest.fixture
@@ -70,7 +72,7 @@ def spec(kind: str, *inputs: str, **changes: Any) -> Spec:
         "inputs": list(inputs),
         "caps": dict(SMALL_CAPS),
         "parent": PARENT,
-        "envelope": None if kind == "inspect" else {"object_id": "obj-1"},
+        "params": PARAMS[kind],
         "produced_at": PRODUCED_AT,
     }
     fields.update(changes)
@@ -173,25 +175,29 @@ def test_an_unknown_code_never_escapes(
 # -- parse -----------------------------------------------------------------------
 
 
-def test_parse_a_pdf_with_a_scanned_page_writes_both_envelopes(box: Path) -> None:
+def test_parse_with_ocr_writes_only_the_partial_envelope(box: Path) -> None:
     pdf = scanned_pdf(box)
     assert run(spec("parse", "in.pdf")) == EXIT_OK
     body = result(box)
     assert body["ocr_pages"] == [2] and body["pages"] == 2
     assert body["source_sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
-    assert sorted(os.listdir(box / "out")) == [
-        PARTIAL_FILENAME,
-        DOCUMENT_FILENAME,
-        RESULT_FILENAME,
-    ]
-    final = envelope_of(box / "out" / DOCUMENT_FILENAME)
+    assert sorted(os.listdir(box / "out")) == [PARTIAL_FILENAME, RESULT_FILENAME]
     partial = envelope_of(box / "out" / PARTIAL_FILENAME)
-    assert final["partial"] is False and final["normalization_revision"]
     assert partial["partial"] is True and partial["normalization_revision"] is None
-    assert final["object_id"] == "obj-1" and final["run_id"] == "run-1"
-    assert (
-        final["parse_revision"] == partial["parse_revision"] == body["parse_revision"]
-    )
+    assert partial["ocr_execution"] is None
+    assert (partial["object_id"], partial["run_id"]) == ("obj-1", "run-1")
+    assert partial["parse_revision"] == body["parse_revision"]
+
+
+def test_parse_without_ocr_writes_only_the_final_envelope(box: Path) -> None:
+    scanned_pdf(box)
+    child = spec("parse", "in.pdf", params={"object_id": "obj-1", "ocr_enabled": False})
+    assert run(child) == EXIT_OK
+    assert result(box)["ocr_pages"] == [2]  # the plan, reported even when unused
+    assert sorted(os.listdir(box / "out")) == [DOCUMENT_FILENAME, RESULT_FILENAME]
+    final = envelope_of(box / "out" / DOCUMENT_FILENAME)
+    assert final["partial"] is False and final["normalization_revision"]
+    assert final["document"]["pages"][1]["blocks"] == []
 
 
 def test_parse_a_text_pdf_writes_only_the_final(box: Path) -> None:
@@ -206,6 +212,7 @@ def test_parse_a_text(box: Path) -> None:
     assert run(spec("parse", "in.json")) == EXIT_OK
     body = result(box)
     assert body["parser"] == "plaintext" and body["ocr_pages"] == []
+    assert sorted(os.listdir(box / "out")) == [DOCUMENT_FILENAME, RESULT_FILENAME]
 
 
 def test_a_bad_identity_is_input_invalid(box: Path) -> None:
@@ -223,54 +230,22 @@ def test_a_text_over_the_text_cap(box: Path) -> None:
 
 # -- merge -----------------------------------------------------------------------
 
-SEED = generate_seed()
-KID = derive_kid(public_key_from_seed(SEED))
-OCR = {
-    "pages": [
-        {
-            "index": 1,
-            "width_px": 612,
-            "height_px": 792,
-            "markdown": "# Scanned\n\nOCR text here",
-        }
+
+def ocr_of(*indexes: int) -> bytes:
+    """``JCS(OcrResult)`` with one page per zero-based index."""
+    pages = [
+        {"index": i, "width_px": 612, "height_px": 792, "markdown": f"# Page {i + 1}"}
+        for i in indexes
     ]
-}
-
-
-def receipt_payload(
-    source_sha256: str, ocr_bytes: bytes, **changes: Any
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "v": 1,
-        "typ": "m8.ai.ocr-receipt.v1",
-        "kid": KID,
-        "iss": "ai-gateway/12345678-1234-4234-8234-123456789012",
-        "execution_id": "12345678-1234-4234-8234-123456789abc",
-        "capability": "ocr",
-        "job_ref": "run-1",
-        "attempt": 1,
-        "azp": "media-service",
-        "profile_key": "ocr-default",
-        "input_sha256": source_sha256,
-        "ocr_options_hash": "c" * 64,
-        "execution_identity": "d" * 32,
-        "result_sha256": hashlib.sha256(ocr_bytes).hexdigest(),
-        "produced_at": 1,
-    }
-    payload.update(changes)
-    return payload
-
-
-def b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+    return canonicalize({"pages": pages})
 
 
 class Merge:
     """A parsed PDF ready to merge: the inputs are rewritten per test."""
 
-    def __init__(self, box: Path) -> None:
+    def __init__(self, box: Path, layout: list[Any]) -> None:
         self.box = box
-        pdf = scanned_pdf(box)
+        pdf = make_pdf(box / "in" / "in.pdf", layout)
         self.source_sha256 = hashlib.sha256(pdf.read_bytes()).hexdigest()
         parse_out = box / "parse-out"
         parse_out.mkdir()
@@ -284,29 +259,15 @@ class Merge:
         self.header = envelope_of(parse_out / PARTIAL_FILENAME)
         self.document = ParsedDocument.model_validate(self.header["document"])
         os.unlink(pdf)
-        self.write(ocr=canonicalize(OCR))
+        self.write(ocr=ocr_of(1), partial=self.partial)
 
-    def write(
-        self,
-        *,
-        ocr: bytes | None = None,
-        receipt: str | bytes | None = None,
-        partial: bytes | None = None,
-        **receipt_changes: Any,
-    ) -> None:
-        inbox = self.box / "in"
+    def write(self, *, ocr: bytes | None = None, partial: bytes | None = None) -> None:
         if ocr is not None:
-            (inbox / OCR_IN).write_bytes(ocr)
-        ocr_bytes = (inbox / OCR_IN).read_bytes()
-        if receipt is None:
-            payload = receipt_payload(self.source_sha256, ocr_bytes, **receipt_changes)
-            receipt = sign_object(payload, domain=Domain.OCR_RECEIPT, seed=SEED)
-        (inbox / RECEIPT_IN).write_bytes(
-            receipt.encode() if isinstance(receipt, str) else receipt
-        )
-        (inbox / PARTIAL_IN).write_bytes(self.partial if partial is None else partial)
+            (self.box / "in" / OCR_IN).write_bytes(ocr)
+        if partial is not None:
+            (self.box / "in" / PARTIAL_IN).write_bytes(partial)
 
-    def envelope(self, **changes: Any) -> bytes:
+    def envelope(self, document: ParsedDocument | None = None, **changes: Any) -> bytes:
         fields = {
             key: self.header[key]
             for key in (
@@ -325,7 +286,9 @@ class Merge:
         path = self.box / "crafted.gz"
         with open(path, "wb") as handle:
             write_envelope(
-                self.document, handle, header=EnvelopeHeader.model_validate(fields)
+                document or self.document,
+                handle,
+                header=EnvelopeHeader.model_validate(fields),
             )
         return path.read_bytes()
 
@@ -336,74 +299,44 @@ def merge_spec(**changes: Any) -> Spec:
 
 @pytest.fixture
 def merge(box: Path) -> Merge:
-    return Merge(box)
+    return Merge(box, [[("Title", 20), ("Body text here", 10)], "scan"])
 
 
-def test_merge_fills_the_scanned_page(box: Path, merge: Merge) -> None:
+def test_merge_fills_the_scanned_page_and_carries_the_identity(
+    box: Path, merge: Merge
+) -> None:
     assert run(merge_spec()) == EXIT_OK
     body = result(box)
     assert body["ocr_pages"] == [2] and body["missing_pages"] == []
     assert body["source_sha256"] == merge.source_sha256
-    assert body["execution_id"] == "12345678-1234-4234-8234-123456789abc"
     final = envelope_of(box / "out" / DOCUMENT_FILENAME)
     assert final["partial"] is False and final["normalization_revision"]
-    assert final["ocr_execution"] == OcrExecution(
-        profile_key="ocr-default",
-        execution_identity="d" * 32,
-        ocr_options_hash="c" * 64,
-        execution_id="12345678-1234-4234-8234-123456789abc",
-    ).model_dump(mode="json")
+    assert final["ocr_execution"] == OcrExecution(**EXECUTION).model_dump(mode="json")
+    for key in ("object_id", "run_id", "attempt", "source_sha256", "parse_revision"):
+        assert final[key] == merge.header[key], key
+    assert final["producer"] == merge.header["producer"]
     page = final["document"]["pages"][1]
     assert page["ocr"] is True and {b["source"] for b in page["blocks"]} == {"ocr"}
     assert final["document"]["pages"][0]["ocr"] is False
 
 
-def test_an_ocr_page_with_text_is_kept_and_a_missing_one_stays_partial(
-    box: Path, merge: Merge
-) -> None:
-    ocr = {
-        "pages": [{"index": 0, "width_px": 1, "height_px": 1, "markdown": "ignored"}]
-    }
-    merge.write(ocr=canonicalize(ocr))
-    assert run(merge_spec()) == EXIT_OK
+def test_a_planned_page_the_gateway_did_not_return_stays_partial(box: Path) -> None:
+    merge = Merge(box, [[("Title", 20)], "scan", "scan"])
+    assert run(merge_spec()) == EXIT_OK  # the gateway returned page 2 of [2, 3]
     body = result(box)
-    assert body["ocr_pages"] == [] and body["missing_pages"] == [2]
+    assert body["ocr_pages"] == [2] and body["missing_pages"] == [3]
     final = envelope_of(box / "out" / DOCUMENT_FILENAME)
-    assert (
-        final["partial"] is True
-        and final["ocr_execution"]["profile_key"] == "ocr-default"
-    )
+    assert final["partial"] is True and final["normalization_revision"]
+    assert final["ocr_execution"]["profile_key"] == "ocr-default"
+    assert final["document"]["pages"][2] == merge.header["document"]["pages"][2]
+    assert merge.header["source_sha256"] == merge.source_sha256
 
 
-RECEIPT_INVALID = [
-    pytest.param(b"\xff\xfe", id="not-ascii"),
-    pytest.param(b"a.b.c", id="three-parts"),
-    pytest.param(b"!!!." + b64(bytes(64)).encode(), id="bad-base64"),
-    pytest.param(
-        (b64(b'{"v":1}') + "." + b64(bytes(63))).encode(), id="short-signature"
-    ),
-    pytest.param(
-        (b64(b'{ "v":1}') + "." + b64(bytes(64))).encode(), id="not-canonical"
-    ),
-    pytest.param((b64(b'{"v":1}') + "." + b64(bytes(64))).encode(), id="not-a-receipt"),
-    pytest.param(b"x" * 5000, id="oversized"),
-]
-
-
-@pytest.mark.parametrize("token", RECEIPT_INVALID)
-def test_a_bad_receipt_is_input_invalid(box: Path, merge: Merge, token: bytes) -> None:
-    merge.write(receipt=token)
-    code = "input_cap" if len(token) > 4096 else "receipt_invalid"
-    exit_code = EXIT_FAILED if code == "input_cap" else EXIT_INPUT_INVALID
-    failed(box, code, exit_code, merge_spec())
-
-
-def test_the_receipt_signature_is_not_checked(box: Path, merge: Merge) -> None:
-    payload = receipt_payload(merge.source_sha256, (box / "in" / OCR_IN).read_bytes())
-    merge.write(receipt=b64(canonicalize(payload)) + "." + b64(bytes(64)))
-    assert (
-        run(merge_spec()) == EXIT_OK
-    )  # the broker verifies it; the sandbox has no key
+def test_a_partial_from_another_parser_build_merges(box: Path, merge: Merge) -> None:
+    producer = dict(merge.header["producer"], parser_version="0.0.0-other")
+    merge.write(partial=merge.envelope(producer=producer))
+    assert run(merge_spec()) == EXIT_OK  # no re-parse: the producer is carried
+    assert envelope_of(box / "out" / DOCUMENT_FILENAME)["producer"] == producer
 
 
 @pytest.mark.parametrize(
@@ -412,77 +345,68 @@ def test_the_receipt_signature_is_not_checked(box: Path, merge: Merge) -> None:
         pytest.param(b'{"pages": []}', id="not-jcs"),
         pytest.param(b'{"pages":[', id="truncated"),
         pytest.param(canonicalize({"pages": "no"}), id="not-a-result"),
-        pytest.param(
-            canonicalize(
-                {
-                    "pages": [
-                        {"index": 7, "width_px": 1, "height_px": 1, "markdown": "x"}
-                    ]
-                }
-            ),
-            id="page-beyond-the-document",
-        ),
+        pytest.param(ocr_of(0), id="a-page-with-text"),
+        pytest.param(ocr_of(1, 7), id="a-page-beyond-the-document"),
     ],
 )
-def test_an_ocr_result_that_does_not_match(box: Path, merge: Merge, ocr: bytes) -> None:
-    merge.write(ocr=ocr)  # the receipt names these bytes
+def test_an_ocr_result_outside_the_plan(box: Path, merge: Merge, ocr: bytes) -> None:
+    merge.write(ocr=ocr)
     failed(box, "ocr_mismatch", EXIT_INPUT_INVALID, merge_spec())
 
 
-def test_an_ocr_result_other_than_the_receipt_names(box: Path, merge: Merge) -> None:
-    merge.write(result_sha256="0" * 64)
-    failed(box, "ocr_mismatch", EXIT_INPUT_INVALID, merge_spec())
-
-
-def test_a_partial_for_another_object(box: Path, merge: Merge) -> None:
-    failed(
-        box,
-        "envelope_invalid",
-        EXIT_INPUT_INVALID,
-        merge_spec(envelope={"object_id": "obj-2"}),
-    )
-
-
-def test_a_receipt_for_another_source(box: Path, merge: Merge) -> None:
-    merge.write(input_sha256="e" * 64)
-    failed(box, "envelope_invalid", EXIT_INPUT_INVALID, merge_spec())
-
-
-def test_an_identity_the_artifact_model_refuses(box: Path, merge: Merge) -> None:
-    child = merge_spec().model_copy(
-        update={"envelope": EnvelopeParams.model_construct(object_id="not an id")}
-    )
-    failed(box, "envelope_invalid", EXIT_INPUT_INVALID, child)
+def test_an_oversized_ocr_result(box: Path, merge: Merge) -> None:
+    cap = len(merge.partial)
+    page = {"index": 1, "width_px": 1, "height_px": 1, "markdown": "x" * cap}
+    merge.write(ocr=canonicalize({"pages": [page]}))
+    child = merge_spec(caps=dict(SMALL_CAPS, max_input_bytes=cap))
+    failed(box, "input_cap", EXIT_FAILED, child)
 
 
 @pytest.mark.parametrize(
-    "changes",
+    "parent",
     [
-        pytest.param({"partial": False}, id="not-partial"),
+        pytest.param({"type": "run", "id": "run-2", "attempt": 1}, id="another-run"),
         pytest.param(
-            {
-                "ocr_execution": OcrExecution(
-                    profile_key="p",
-                    execution_identity="d" * 32,
-                    ocr_options_hash="c" * 64,
-                    execution_id="12345678-1234-4234-8234-123456789abc",
-                )
-            },
-            id="already-merged",
+            {"type": "run", "id": "run-1", "attempt": 2}, id="another-attempt"
         ),
     ],
 )
-def test_only_an_unmerged_partial_merges(
-    box: Path, merge: Merge, changes: dict[str, Any]
+def test_a_partial_of_another_run_attempt(
+    box: Path, merge: Merge, parent: dict[str, Any]
 ) -> None:
-    merge.write(partial=merge.envelope(**changes))
+    failed(box, "identity_invalid", EXIT_INPUT_INVALID, merge_spec(parent=parent))
+
+
+def test_a_corrupt_partial(box: Path, merge: Merge) -> None:
+    merge.write(partial=merge.partial[:-8])
     failed(box, "envelope_invalid", EXIT_INPUT_INVALID, merge_spec())
 
 
-def test_a_partial_from_another_parser_build(box: Path, merge: Merge) -> None:
-    producer = dict(merge.header["producer"], parser_version="0.0.0-other")
-    merge.write(partial=merge.envelope(producer=producer))
-    failed(box, "parser_mismatch", EXIT_INPUT_INVALID, merge_spec())
+def _already_ocr(merge: Merge) -> ParsedDocument:
+    pages = [page.model_dump() for page in merge.document.pages]
+    pages[1]["ocr"] = True
+    return ParsedDocument.model_validate(
+        {**merge.document.model_dump(), "pages": pages}
+    )
+
+
+@pytest.mark.parametrize(
+    "crafted",
+    [
+        pytest.param(lambda m: m.envelope(partial=False), id="not-partial"),
+        pytest.param(
+            lambda m: m.envelope(ocr_execution=OcrExecution(**EXECUTION)),
+            id="already-merged",
+        ),
+        pytest.param(
+            lambda m: m.envelope(normalization_revision="e" * 32), id="normalized"
+        ),
+        pytest.param(lambda m: m.envelope(_already_ocr(m)), id="an-ocr-page"),
+    ],
+)
+def test_only_an_unmerged_partial_merges(box: Path, merge: Merge, crafted: Any) -> None:
+    merge.write(partial=crafted(merge))
+    failed(box, "envelope_invalid", EXIT_INPUT_INVALID, merge_spec())
 
 
 # -- main ------------------------------------------------------------------------

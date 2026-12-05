@@ -53,7 +53,7 @@ def _asserted(settings: SandboxSettings, work_root: str) -> Callable[[], None]:
     startup.assert_mounts(settings, work_root)
     startup.assert_volumes(settings, work_root)
     architecture = seccomp.native_architecture()
-    install = seccomp.install(seccomp.export_bpf(architecture))
+    install = seccomp.install(seccomp.load_program(architecture))
     startup.seccomp_self_test(install, architecture)
     return install
 
@@ -81,7 +81,7 @@ def _announce(signer: Signer, settings: SandboxSettings) -> None:
         "kid": signer.kid,
         "public_key": encode_public_key(signer.public_key),
         "brokers": [broker.name for broker in settings.brokers],
-        "seccomp": seccomp.libseccomp_version(),
+        "seccomp": f"sha256:{seccomp.PROGRAM_SHA256[seccomp.native_architecture()]}",
     }
     print(json.dumps(event, sort_keys=True), flush=True)
 
@@ -99,31 +99,36 @@ def start(env: Mapping[str, str], *, work_root: str = "/work") -> int:
     install = _asserted(settings, work_root)
     parser_versions = _parser_versions(settings)
     me = Identity(os.getuid(), os.getgid())
-    for broker in settings.brokers:
-        provision(work_root, broker, me)
-        startup.lock_self_test(
-            os.path.join(work_root, broker.name, ".admission", "lock")
-        )
-    signer = Signer.from_file(settings.attestation_key_file)
-    runtime = Runtime(
-        doctools_version=__version__,
-        parser_versions=parser_versions,
-        declared_image_ref=settings.declared_image_ref or None,
-        build_manifest_sha256=build_manifest_sha256(settings.build_manifest_file),
-    )
-    _announce(signer, settings)
-    supervisor = Supervisor(
-        settings,
-        signer=signer,
-        runtime=runtime,
-        me=me,
-        install_filter=install,
-        work_root=work_root,
-    )
+    held: list[int] = []
     try:
-        return supervisor.run_forever()
+        for broker in settings.brokers:
+            provision(work_root, broker, me)
+            admission = os.path.join(work_root, broker.name, ".admission")
+            startup.lock_self_test(os.path.join(admission, "lock"))
+            held.append(startup.hold_attempt_ids(admission, settings.attempt_ids))
+        signer = Signer.from_file(settings.attestation_key_file)
+        runtime = Runtime(
+            doctools_version=__version__,
+            parser_versions=parser_versions,
+            declared_image_ref=settings.declared_image_ref or None,
+            build_manifest_sha256=build_manifest_sha256(settings.build_manifest_file),
+        )
+        _announce(signer, settings)
+        supervisor = Supervisor(
+            settings,
+            signer=signer,
+            runtime=runtime,
+            me=me,
+            install_filter=install,
+            work_root=work_root,
+        )
+        try:
+            return supervisor.run_forever()
+        finally:
+            supervisor.close()
     finally:
-        supervisor.close()
+        for fd in held:  # the uid ranges are held exactly while start runs
+            os.close(fd)
 
 
 def main(argv: Sequence[str], env: Mapping[str, str]) -> int:

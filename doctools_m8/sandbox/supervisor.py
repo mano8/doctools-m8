@@ -67,6 +67,7 @@ from doctools_m8.sandbox.fsutil import list_dir, open_dir, remove_entry
 from doctools_m8.sandbox.launch import (
     ChildRun,
     ChildSpec,
+    KillReason,
     LaunchError,
     Streams,
     run_child,
@@ -87,6 +88,7 @@ from doctools_m8.sandbox.manifest import (
     UUID4,
     JobManifest,
     Keyed,
+    ParseParams,
     read_manifest,
 )
 from doctools_m8.sandbox.procs import Reaper, pids_of_uid, sysvipc_owned_by
@@ -98,7 +100,7 @@ from doctools_m8.sandbox.status import (
     encode_status,
     write_status,
 )
-from doctools_m8.sandbox.statuses import OUTPUT_NAMES, REQUIRED_OUTPUTS, Status
+from doctools_m8.sandbox.statuses import DONE_OUTPUTS, OUTPUT_NAMES, Status
 from doctools_m8.sandbox.sweep import VolumeFds, sweep
 
 __all__ = ["CONTAINMENT_EXIT", "ContainmentFailed", "Hooks", "Supervisor"]
@@ -165,6 +167,24 @@ class _Facts:
     inputs: tuple[FileDigest, ...] = ()
     outputs: tuple[FileDigest, ...] = ()
     streams: Streams | None = None
+    kill_reason: KillReason | None = None
+
+
+def _done_outputs(manifest: JobManifest) -> tuple[frozenset[str], ...]:
+    """
+    The exact output sets a ``done`` invocation of ``manifest`` may publish.
+
+    ``parse`` publishes the partial envelope only when its ``params`` enable
+    OCR (amendment A2 as revised); without them it is a final envelope or
+    nothing.
+    """
+    sets = DONE_OUTPUTS[manifest.kind]
+    params = manifest.params
+    if manifest.kind == "parse" and not (
+        isinstance(params, ParseParams) and params.ocr_enabled
+    ):
+        return tuple(names for names in sets if _child.PARTIAL_FILENAME not in names)
+    return sets
 
 
 def _classify(run: ChildRun) -> Status:
@@ -477,6 +497,7 @@ class Supervisor:
         status = _classify(run)
         if status == "killed":
             # Why it ended is the status; what it left is discarded unread.
+            facts.kill_reason = run.killed
             return self.finish(invocation, status, facts)
         return self._publish(invocation, manifest, caps, tree, uid, status, facts)
 
@@ -504,9 +525,9 @@ class Supervisor:
             max_output_bytes=caps.max_output_bytes,
             me=self.me,
         )
-        names = {output.name for output in validation.outputs}
-        required = REQUIRED_OUTPUTS[manifest.kind]
-        if validation.problems or (status == "done" and not required <= names):
+        names = frozenset(output.name for output in validation.outputs)
+        shapes = _done_outputs(manifest)
+        if validation.problems or (status == "done" and names not in shapes):
             return self.finish(invocation, "output_invalid", facts)
         if validation.outputs:
             publish(
@@ -533,7 +554,8 @@ class Supervisor:
             ordinal=manifest.ordinal if manifest else None,
             kind=manifest.kind if manifest else None,
             caps=facts.caps,
-            envelope=manifest.envelope if manifest else None,
+            params=manifest.params if manifest else None,
+            kill_reason=facts.kill_reason,
             inputs=facts.inputs,
             outputs=facts.outputs,
             streams=facts.streams,

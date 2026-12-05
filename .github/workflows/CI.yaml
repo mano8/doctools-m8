@@ -119,8 +119,9 @@ jobs:
   sandbox-privileged:
     # The parser sandbox under real containment (T42): root with exactly the
     # D-25 capabilities in the test image, attempt uids, kill-by-uid
-    # convergence, the BPF goldens; the pinned ffprobe in an image that adds
-    # it; a start-up smoke of the entry point; the deployment scenarios.
+    # convergence, the pinned seccomp programs regenerated and compared; the
+    # pinned ffprobe in an image that adds it; a start-up smoke of the entry
+    # point; the deployment scenarios.
     # Run natively on both supported architectures: the per-child filter
     # cannot be exercised under emulation.
     strategy:

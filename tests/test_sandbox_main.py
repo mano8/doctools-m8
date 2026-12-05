@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -12,7 +13,7 @@ import pytest
 from ai_sdk_m8.signed import generate_seed, write_seed_file
 
 from doctools_m8.sandbox import __main__ as entry
-from doctools_m8.sandbox import startup
+from doctools_m8.sandbox import seccomp, startup
 from doctools_m8.sandbox.status import Signer
 from doctools_m8.sandbox.supervisor import Supervisor
 from tests.sandbox_support import BROKER_GID, BROKER_UID
@@ -52,6 +53,18 @@ def test_run_starts_the_supervisor(
 ) -> None:
     monkeypatch.setattr(entry, "start", lambda env: 70)
     assert entry.main(argv, {}) == 70
+
+
+def held_now(path: Path) -> bool:
+    """Whether another open file description cannot take ``path``'s lock."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
 
 
 @pytest.fixture
@@ -100,8 +113,12 @@ def test_start_asserts_everything_then_serves(
         monkeypatch.setattr(startup, name, record(name))
     served: list[Supervisor] = []
 
+    held: list[bool] = []
+
     def run_forever(self: Supervisor) -> int:
         served.append(self)
+        ranges = Path(self.work_root, "alpha", ".admission", "uids-200000-1000")
+        held.append(held_now(ranges))  # the range is held while it serves
         return 0
 
     monkeypatch.setattr(Supervisor, "run_forever", run_forever)
@@ -125,8 +142,12 @@ def test_start_asserts_everything_then_serves(
     runtime = supervisor.runtime
     assert ("ffprobe" in runtime.parser_versions) is pinned
     assert (runtime.declared_image_ref is not None) is pinned
+    assert held == [True]
+    assert not held_now(Path(work, "alpha", ".admission", "uids-200000-1000"))
     started = json.loads(capsys.readouterr().out)
     assert started["event"] == "started" and started["brokers"] == ["alpha"]
+    native = seccomp.native_architecture()
+    assert started["seccomp"] == f"sha256:{seccomp.PROGRAM_SHA256[native]}"
     assert (
         started["kid"]
         == Signer.from_file(env["WORKER_SANDBOX_ATTESTATION_KEY_FILE"]).kid
@@ -139,3 +160,21 @@ def test_start_asserts_everything_then_serves(
         ".status",
         "inbox",
     ]
+
+
+def test_a_start_that_fails_after_holding_releases_the_range(
+    tmp_path: Path, deployment: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (
+        "prepare_process",
+        "assert_capabilities",
+        "assert_mounts",
+        "assert_volumes",
+        "seccomp_self_test",
+    ):
+        monkeypatch.setattr(startup, name, lambda *args, **kwargs: None)
+    env = dict(deployment, WORKER_SANDBOX_ATTESTATION_KEY_FILE=str(tmp_path / "none"))
+    work = tmp_path / "work"
+    with pytest.raises(OSError):
+        entry.start(env, work_root=str(work))
+    assert not held_now(work / "alpha" / ".admission" / "uids-200000-1000")

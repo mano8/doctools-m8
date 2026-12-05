@@ -53,12 +53,21 @@ invocation protocol: brokers drop invocations (`inspect`, `parse`, `merge`,
 `ffprobe`) into their own volume's inbox. The supervisor claims each one
 exactly once under a serialized admission (quotas on the invocations in
 flight and retained, and a capacity reservation), copies the inputs into a private tree and runs the child under a
-fresh attempt uid with rlimits and a seccomp filter. It ends every process
-of that uid (kill-by-uid convergence), validates and publishes the outputs
-root-owned, and writes a status signed under the
+fresh attempt uid with rlimits and a pinned seccomp program. It ends every
+process of that uid (kill-by-uid convergence), validates and publishes the
+outputs root-owned, and writes a status signed under the
 `m8.doctools.sandbox-attestation.v1` domain. Statuses are `done`, `failed`,
 `killed`, `output_invalid`, `input_invalid`, `containment_failed`,
-`unavailable` and `storage_exhausted`.
+`unavailable` and `storage_exhausted`; a `killed` status names its
+`kill_reason` (`lease`, `output_bytes`, `output_files` or `cpu`).
+
+Each `job.json` carries the broker's closed, kind-specific `params`
+(amendment A2), which the status attests as received and the verifier
+checks. `parse` takes `{object_id, ocr_enabled}` and writes exactly one
+envelope: the partial one when OCR is enabled and some page has no text
+layer, else the final one. `merge` takes the partial envelope and
+`ocr.json`, with the verified OCR receipt's four fields as
+`{ocr_execution}`; the receipt never enters the sandbox.
 
 ```bash
 python -m doctools_m8.sandbox keygen /path/to/seed   # prints {kid, public_key}
@@ -69,8 +78,11 @@ It refuses to start unless it runs as PID 1 with exactly the capabilities
 `CHOWN`, `DAC_READ_SEARCH`, `SETUID`, `SETGID` and `KILL`, and the mount table
 is the allowlist: a read-only root, no `/dev/shm`, `/dev/mqueue` masked, and
 each broker volume a writable ext4 or xfs mount at `/work/<broker>`, isolated
-from the others. Flock must exclude and the seccomp program must deny. The
-configuration is read from the environment
+from the others. Flock must exclude and the seccomp program must deny. On
+every broker volume the supervisor holds its attempt-uid range
+(`WORKER_SANDBOX_UID_BASE`/`WORKER_SANDBOX_UID_COUNT`) for its lifetime, and
+it refuses to start while another live supervisor holds an overlapping one.
+The configuration is read from the environment
 (`SANDBOX_BROKERS`, `SANDBOX_CEILING_<CAP>`, `WORKER_SANDBOX_*`,
 `SANDBOX_FFPROBE_PATH`/`SANDBOX_FFPROBE_SHA256`,
 `SANDBOX_BUILD_MANIFEST_FILE`, …; see `doctools_m8.sandbox.settings`). The
@@ -107,7 +119,9 @@ tests/docker/run-privileged.sh
 The unprivileged suite runs the sandbox against the runner's own uid. The
 privileged suite runs it in the test image with attempt uids, kill-by-uid
 convergence, hostile children and hostile brokers, two broker volumes and
-the seccomp BPF goldens; it measures peak disk use on tmpfs, on the Docker
+the pinned seccomp programs, which it regenerates through the image's
+libseccomp and compares (`python -m tests.seccomp_build` rewrites them); it
+measures peak disk use on tmpfs, on the Docker
 data root and, when `DOCTOOLS_XFS_VOLUME` names a mounted xfs filesystem,
 on xfs. A second image adds Debian's `ffprobe`, which a suite pins and runs
 as the `ffprobe` kind. The runner then starts the real entry point as PID 1,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import shutil
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from doctools_m8.sandbox import startup
-from doctools_m8.sandbox.seccomp import export_bpf, install, native_architecture
+from doctools_m8.sandbox.seccomp import install, load_program, native_architecture
 from doctools_m8.sandbox.startup import (
     EXT4_MAGIC,
     XFS_MAGIC,
@@ -21,6 +22,7 @@ from doctools_m8.sandbox.startup import (
     assert_mounts,
     assert_volumes,
     check_ffprobe,
+    hold_attempt_ids,
     lock_self_test,
     parse_mountinfo,
     prepare_process,
@@ -340,7 +342,7 @@ def test_the_ffprobe_pin(tmp_path: Path) -> None:
 
 
 def test_the_seccomp_self_test() -> None:
-    seccomp_self_test(install(export_bpf()), native_architecture())
+    seccomp_self_test(install(load_program()), native_architecture())
 
     def broken() -> None:
         raise OSError("no filter")
@@ -411,3 +413,97 @@ def test_a_failing_prctl_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(startup.ctypes, "CDLL", lambda *a, **k: FakeLibc(-1))
     with pytest.raises(StartupError, match="prctl"):
         prepare_process(require_pid1=False)
+
+
+# -- the attempt-uid range -------------------------------------------------------
+
+
+@pytest.fixture
+def admission(tmp_path: Path) -> str:
+    path = tmp_path / ".admission"
+    path.mkdir(mode=0o711)
+    (path / "lock").touch(mode=0o600)
+    return str(path)
+
+
+def held_elsewhere(path: str) -> bool:
+    """Whether another open file description cannot take ``path``'s lock."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def test_a_range_is_held_until_its_descriptor_closes(admission: str) -> None:
+    fd = hold_attempt_ids(admission, range(100, 110))
+    path = os.path.join(admission, "uids-100-10")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert held_elsewhere(path)
+    os.close(fd)
+    assert not held_elsewhere(path)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [range(100, 110), range(105, 120), range(90, 101), range(109, 110), range(0, 1000)],
+    ids=["same", "overlapping-above", "overlapping-below", "last-uid", "covering"],
+)
+def test_an_overlapping_live_range_refuses_the_start(
+    admission: str, other: range
+) -> None:
+    fd = hold_attempt_ids(admission, range(100, 110))
+    try:
+        with pytest.raises(StartupError, match="running supervisor holds attempt uids"):
+            hold_attempt_ids(admission, other)
+    finally:
+        os.close(fd)
+
+
+def test_disjoint_ranges_coexist(admission: str) -> None:
+    first = hold_attempt_ids(admission, range(100, 110))
+    second = hold_attempt_ids(admission, range(110, 120))
+    third = hold_attempt_ids(admission, range(0, 100))
+    for fd in (first, second, third):
+        os.close(fd)
+    assert sorted(os.listdir(admission)) == [
+        "lock",
+        "uids-0-100",
+        "uids-100-10",
+        "uids-110-10",
+    ]
+
+
+def test_stale_ranges_are_removed_or_reused(admission: str) -> None:
+    for name in ("uids-95-10", "uids-100-10", "uids-200-5", "uids-x", "state.json"):
+        Path(admission, name).touch(mode=0o600)
+    fd = hold_attempt_ids(admission, range(100, 110))
+    os.close(fd)
+    # The stale overlapping range went, this range's own file was reused,
+    # and nothing else was touched.
+    assert sorted(os.listdir(admission)) == [
+        "lock",
+        "state.json",
+        "uids-100-10",
+        "uids-200-5",
+        "uids-x",
+    ]
+
+
+def test_a_failed_hold_closes_its_descriptor(
+    admission: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A holder the probe did not see (the probe is bypassed here) still makes
+    # the hold fail, without leaking the descriptor it opened.
+    fd = hold_attempt_ids(admission, range(100, 110))
+    monkeypatch.setattr(startup, "_refuse_live_overlaps", lambda *_: None)
+    before = set(os.listdir("/proc/self/fd"))
+    try:
+        with pytest.raises(BlockingIOError):
+            hold_attempt_ids(admission, range(100, 110))
+        assert set(os.listdir("/proc/self/fd")) == before
+    finally:
+        os.close(fd)

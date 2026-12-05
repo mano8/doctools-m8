@@ -1,6 +1,11 @@
 """
 The untrusted invocation manifest ``job.json`` (C-19, §5.1, amendment A2).
 
+``params`` (A2 as revised) is the only way a broker-declared value reaches a
+child: a closed object whose schema depends on ``kind``, non-authoritative
+like ``produced_at``, attested as received and checked by ``T42a`` and the
+readers, never by the child.
+
 Every byte, name and field a broker writes is untrusted. The manifest is
 opened ``O_NOFOLLOW | O_NONBLOCK``, must be a regular file of at most
 ``SANDBOX_MAX_MANIFEST_BYTES``, is read once and decoded by the bounded
@@ -33,6 +38,8 @@ from pydantic import (
 )
 
 from doctools_m8._jsonstream import DecoderLimits, JsonStreamDecoder, JsonStreamError
+from doctools_m8.artifact import OcrExecution
+from doctools_m8.models import Identifier
 from doctools_m8.sandbox.fsutil import FsError, read_capped
 from doctools_m8.sandbox.settings import Caps
 from doctools_m8.sandbox.statuses import MERGE_INPUTS, Kind
@@ -42,10 +49,12 @@ __all__ = [
     "FFPROBE_EXTENSIONS",
     "ID_PATTERN",
     "MANIFEST_NAME",
-    "EnvelopeParams",
     "JobManifest",
     "Keyed",
+    "MergeParams",
+    "Params",
     "ParentRef",
+    "ParseParams",
     "Unkeyable",
     "decode_manifest",
     "media_type_of",
@@ -102,49 +111,73 @@ class ParentRef(_Model):
     attempt: PositiveInt
 
 
-class EnvelopeParams(_Model):
-    """Amendment A2: broker-declared, non-authoritative envelope identity."""
+class ParseParams(_Model):
+    """``parse``'s params: the envelope's ``object_id`` and the run's OCR setting."""
 
-    object_id: Annotated[
-        str,
-        StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"),
-    ]
+    object_id: Identifier
+    ocr_enabled: bool
+
+
+class MergeParams(_Model):
+    """``merge``'s params: the verified gateway receipt's four fields (C-16)."""
+
+    ocr_execution: OcrExecution
+
+
+Params = ParseParams | MergeParams
+"""Disjoint closed schemas: a value validates as at most one of them."""
+
+_PARAMS: Final[dict[str, type[_Model] | None]] = {
+    "inspect": None,
+    "parse": ParseParams,
+    "merge": MergeParams,
+    "ffprobe": None,
+}
 
 
 class JobManifest(_Model):
-    """The closed ``job.json`` schema (C-19 with A2's ``envelope``)."""
+    """The closed ``job.json`` schema (C-19 with A2's ``params``)."""
 
     v: Literal[1]
     parent: ParentRef
     invocation_id: Annotated[str, StringConstraints(pattern=UUID4)]
     ordinal: PositiveInt
     kind: Kind
-    inputs: Annotated[tuple[str, ...], Field(min_length=1, max_length=3)]
+    inputs: Annotated[tuple[str, ...], Field(min_length=1, max_length=2)]
     requested_caps: Caps
     lease_seconds: PositiveInt
     produced_at: Annotated[str, StringConstraints(pattern=TIMESTAMP)]
-    envelope: EnvelopeParams | None = None
+    params: Params | None = None
 
     @model_validator(mode="after")
     def _kind_rules(self) -> Self:
-        if self.kind == "merge":
-            if sorted(self.inputs) != sorted(MERGE_INPUTS):
-                raise ValueError(f"merge takes exactly {list(MERGE_INPUTS)}")
-        else:
-            if len(self.inputs) != 1:
-                raise ValueError(f"{self.kind} takes exactly one input")
-            allowed = (
-                FFPROBE_EXTENSIONS if self.kind == "ffprobe" else DOCUMENT_EXTENSIONS
-            )
-            name = self.inputs[0]
-            if not name.startswith("in.") or name[3:] not in allowed:
-                raise ValueError(f"{name!r} is not an allowlisted {self.kind} input")
-        needs_envelope = self.kind in ("parse", "merge")
-        if needs_envelope != (self.envelope is not None):
-            raise ValueError(
-                "envelope is required for parse and merge and forbidden otherwise"
-            )
+        _check_inputs(self.kind, self.inputs)
+        _check_params(self.kind, self.params)
         return self
+
+
+def _check_inputs(kind: Kind, inputs: tuple[str, ...]) -> None:
+    """``merge`` takes D-47's two inputs; every other kind one allowlisted file."""
+    if kind == "merge":
+        if sorted(inputs) != sorted(MERGE_INPUTS):
+            raise ValueError(f"merge takes exactly {list(MERGE_INPUTS)}")
+        return
+    if len(inputs) != 1:
+        raise ValueError(f"{kind} takes exactly one input")
+    allowed = FFPROBE_EXTENSIONS if kind == "ffprobe" else DOCUMENT_EXTENSIONS
+    name = inputs[0]
+    if not name.startswith("in.") or name[3:] not in allowed:
+        raise ValueError(f"{name!r} is not an allowlisted {kind} input")
+
+
+def _check_params(kind: Kind, params: Params | None) -> None:
+    """Each kind takes its own closed params schema, or none."""
+    expected = _PARAMS[kind]
+    if expected is None:
+        if params is not None:
+            raise ValueError(f"{kind} takes no params")
+    elif not isinstance(params, expected):
+        raise ValueError(f"{kind} takes {expected.__name__}")
 
 
 def media_type_of(input_name: str) -> str:

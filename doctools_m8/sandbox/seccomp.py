@@ -1,11 +1,14 @@
 """
-The per-child seccomp filter (media D-25), generated through libseccomp.
+The per-child seccomp filter (media D-25): pinned programs, loaded as is.
 
-The filter is built with ``pyseccomp`` (a ctypes binding to the image's
-``libseccomp``), never hand-assembled. The supervisor exports it once at
-start as classic BPF and loads those bytes in each child after
-``PR_SET_NO_NEW_PRIVS`` and before ``exec``, so every byte that runs is the
-exported filter that the per-architecture goldens pin.
+The programs in ``filters/`` were generated through libseccomp from
+:data:`DENIED` and :data:`CLONE_NAMESPACE_BITS` (``tests/seccomp_build.py``,
+libseccomp :data:`GENERATED_WITH`), never hand-assembled, and the test suite
+regenerates them and requires equality. At start the supervisor loads the
+native architecture's program, checks it against :data:`PROGRAM_SHA256` and
+installs exactly those bytes in each child after ``PR_SET_NO_NEW_PRIVS`` and
+before ``exec``: the filter that runs is the one that was reviewed, whatever
+libseccomp or kernel the image carries, and the runtime needs no binding.
 
 Default action: allow. Denied:
 
@@ -22,29 +25,29 @@ Default action: allow. Denied:
   semaphores, the ``ipc`` multiplexer, POSIX message queues), so no kernel
   object outlives an invocation.
 
-libseccomp adds the architecture check itself: a syscall made through
+libseccomp added the architecture check itself: a syscall made through
 another ABI (``int 0x80`` on ``x86_64``, ``x32``) never reaches the rules.
 """
 
 from __future__ import annotations
 
 import ctypes
-import errno
-import importlib
-import os
+import hashlib
 import platform
-from types import ModuleType
-from typing import Any, Final
+from importlib import resources
+from typing import Final
 
 __all__ = [
     "ARCHITECTURES",
     "CLONE_NAMESPACE_BITS",
     "DENIED",
+    "GENERATED_WITH",
+    "PROGRAM_SHA256",
+    "Installer",
     "SeccompError",
-    "build_filter",
-    "export_bpf",
     "install",
-    "libseccomp_version",
+    "load_program",
+    "native_architecture",
 ]
 
 CLONE_NAMESPACE_BITS: Final = (
@@ -118,7 +121,16 @@ DENIED: Final = tuple(
 """Every syscall the filter refuses with ``EPERM``, in a stable order."""
 
 ARCHITECTURES: Final = ("x86_64", "aarch64")
-"""The architectures the deployment supports, each with a committed golden."""
+"""The architectures the deployment supports, each with a committed program."""
+
+GENERATED_WITH: Final = "2.6.0"
+"""The libseccomp version the committed programs were generated with."""
+
+PROGRAM_SHA256: Final = {
+    "x86_64": "0f1e3fa63f37fc11a917995637c41fce7de941c57460c71e4c5c28c546b98104",
+    "aarch64": "1780a7923bd0a41c8273eaef64878d7b1710d88d97594e41916a471c8915bc03",
+}
+"""The pinned SHA-256 of ``filters/seccomp-<architecture>.bpf``."""
 
 _PR_SET_NO_NEW_PRIVS: Final = 38
 _PR_SET_SECCOMP: Final = 22
@@ -127,25 +139,7 @@ _SOCK_FILTER_BYTES: Final = 8
 
 
 class SeccompError(RuntimeError):
-    """The filter could not be built or installed; the supervisor refuses."""
-
-
-def _module() -> ModuleType:
-    try:
-        module: ModuleType = importlib.import_module("pyseccomp")
-    except (ImportError, OSError) as exc:
-        raise SeccompError(f"libseccomp is unavailable: {exc}") from None
-    return module
-
-
-def _arch(name: str) -> int:
-    seccomp = _module()
-    try:
-        return int(
-            {"x86_64": seccomp.Arch.X86_64, "aarch64": seccomp.Arch.AARCH64}[name]
-        )
-    except KeyError:
-        raise SeccompError(f"unsupported architecture {name!r}") from None
+    """The filter could not be loaded or installed; the supervisor refuses."""
 
 
 def native_architecture() -> str:
@@ -154,61 +148,19 @@ def native_architecture() -> str:
     return {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
 
 
-def build_filter(architecture: str | None = None) -> Any:
-    """Build the filter for ``architecture`` (default: the running one)."""
-    seccomp = _module()
-    target = _arch(architecture or native_architecture())
-    syscall_filter = seccomp.SyscallFilter(seccomp.ALLOW)
-    if target != int(seccomp.system_arch()):
-        syscall_filter.add_arch(target)
-        syscall_filter.remove_arch(seccomp.Arch.NATIVE)
-    syscall_filter.add_rule(seccomp.ERRNO(errno.ENOSYS), "clone3")
-    for bit in CLONE_NAMESPACE_BITS:
-        syscall_filter.add_rule(
-            seccomp.ERRNO(errno.EPERM),
-            "clone",
-            seccomp.Arg(0, seccomp.MASKED_EQ, bit, bit),
+def load_program(architecture: str | None = None) -> bytes:
+    """The committed program for ``architecture``, checked against its pin."""
+    name = architecture or native_architecture()
+    if name not in PROGRAM_SHA256:
+        raise SeccompError(f"unsupported architecture {name!r}")
+    program = (
+        resources.files("doctools_m8.sandbox").joinpath(
+            "filters", f"seccomp-{name}.bpf"
         )
-    for name in DENIED:
-        syscall_filter.add_rule(seccomp.ERRNO(errno.EPERM), name)
-    return syscall_filter
-
-
-def _export(architecture: str | None, method: str) -> bytes:
-    syscall_filter = build_filter(architecture)
-    fd = os.memfd_create("doctools-seccomp", os.MFD_CLOEXEC)
-    with os.fdopen(fd, "w+b", buffering=0) as handle:
-        getattr(syscall_filter, method)(handle)
-        handle.seek(0)
-        return handle.read()
-
-
-def export_bpf(architecture: str | None = None) -> bytes:
-    """The filter for ``architecture`` as classic BPF, the bytes that are loaded."""
-    program = _export(architecture, "export_bpf")
-    if not program or len(program) % _SOCK_FILTER_BYTES:
-        raise SeccompError("libseccomp exported no whole BPF program")
+    ).read_bytes()
+    if hashlib.sha256(program).hexdigest() != PROGRAM_SHA256[name]:
+        raise SeccompError(f"the {name} program differs from its pin")
     return program
-
-
-def libseccomp_version() -> str:
-    """``major.minor.micro`` of the loaded libseccomp."""
-
-    class _Version(ctypes.Structure):
-        _fields_ = [
-            ("major", ctypes.c_uint),
-            ("minor", ctypes.c_uint),
-            ("micro", ctypes.c_uint),
-        ]
-
-    try:
-        library = ctypes.CDLL("libseccomp.so.2")
-    except OSError as exc:
-        raise SeccompError(f"libseccomp is unavailable: {exc}") from None
-    function = library.seccomp_version
-    function.restype = ctypes.POINTER(_Version)
-    version = function().contents
-    return f"{version.major}.{version.minor}.{version.micro}"
 
 
 class _SockFprog(ctypes.Structure):
@@ -255,8 +207,3 @@ class Installer:
 def install(program: bytes) -> Installer:
     """An :class:`Installer` for ``program``."""
     return Installer(program)
-
-
-def describe(architecture: str | None = None) -> str:
-    """The filter in libseccomp's pseudo-filter-code form, for review."""
-    return _export(architecture, "export_pfc").decode()

@@ -14,12 +14,14 @@ from doctools_m8.sandbox import manifest as manifest_module
 from doctools_m8.sandbox.fsutil import O_DIR
 from doctools_m8.sandbox.manifest import (
     Keyed,
+    MergeParams,
+    ParseParams,
     Unkeyable,
     decode_manifest,
     media_type_of,
     read_manifest,
 )
-from tests.sandbox_support import manifest
+from tests.sandbox_support import OCR_EXECUTION, manifest
 
 INV = str(uuid.uuid4())
 
@@ -34,8 +36,7 @@ def test_a_valid_manifest_is_keyed() -> None:
     assert isinstance(result, Keyed) and result.problem is None
     assert result.manifest is not None and result.manifest.kind == "parse"
     assert result.parent == result.manifest.parent
-    assert result.manifest.envelope is not None
-    assert result.manifest.envelope.object_id == "obj-1"
+    assert result.manifest.params == ParseParams(object_id="obj-1", ocr_enabled=True)
 
 
 @pytest.mark.parametrize(
@@ -73,8 +74,14 @@ def keyed_problem(**changes: Any) -> str:
         ({"inputs": ["in.docx"]}, "allowlisted"),
         ({"inputs": ["in.pdf", "in.txt"]}, "exactly one input"),
         ({"inputs": ["../etc/passwd"]}, "allowlisted"),
-        ({"envelope": None}, "envelope is required"),
-        ({"kind": "inspect"}, "forbidden otherwise"),
+        ({"params": None}, "parse takes ParseParams"),
+        ({"params": {"ocr_execution": OCR_EXECUTION}}, "parse takes ParseParams"),
+        ({"params": {"object_id": "obj-1"}}, "params"),
+        ({"params": {"object_id": "obj-1", "ocr_enabled": 1}}, "params"),
+        ({"params": {"object_id": "a b", "ocr_enabled": True}}, "params"),
+        ({"params": {"object_id": "o", "ocr_enabled": True, "x": 1}}, "params"),
+        ({"kind": "inspect"}, "inspect takes no params"),
+        ({"envelope": {"object_id": "obj-1"}}, "envelope"),
         ({"lease_seconds": 0}, "lease_seconds"),
         ({"ordinal": "1"}, "ordinal"),
         ({"ordinal": True}, "ordinal"),
@@ -97,11 +104,24 @@ def test_a_broken_parent_type_keeps_no_parent() -> None:
     )
 
 
-def test_merge_takes_exactly_its_three_inputs() -> None:
-    inputs = ("in.ocr-receipt.txt", "in.ocr.json", "in.document.partial.v1.json.gz")
+def test_merge_takes_exactly_its_two_inputs_and_the_receipt_s_fields() -> None:
+    inputs = ("in.ocr.json", "in.document.partial.v1.json.gz")
     result = decode(manifest(kind="merge", invocation_id=INV, inputs=inputs))
     assert isinstance(result, Keyed) and result.manifest is not None
-    assert "merge takes exactly" in keyed_problem(kind="merge", inputs=["in.ocr.json"])
+    assert isinstance(result.manifest.params, MergeParams)
+    assert (
+        result.manifest.params.ocr_execution.execution_id
+        == (OCR_EXECUTION["execution_id"])
+    )
+    merge = {"kind": "merge", "params": {"ocr_execution": OCR_EXECUTION}}
+    assert "merge takes exactly" in keyed_problem(**merge, inputs=["in.ocr.json"])
+    receipt = [*inputs, "in.ocr-receipt.txt"]
+    assert "inputs" in keyed_problem(**merge, inputs=receipt)
+    assert "merge takes MergeParams" in keyed_problem(kind="merge", inputs=list(inputs))
+    bad = dict(OCR_EXECUTION, execution_id="not-a-uuid")
+    assert "params" in keyed_problem(
+        kind="merge", inputs=list(inputs), params={"ocr_execution": bad}
+    )
 
 
 def test_ffprobe_takes_one_allowlisted_media_input() -> None:
@@ -109,8 +129,9 @@ def test_ffprobe_takes_one_allowlisted_media_input() -> None:
     result = decode(body)
     assert isinstance(result, Keyed) and result.manifest is not None
     assert "allowlisted" in keyed_problem(
-        kind="ffprobe", inputs=["in.pdf"], envelope=None
+        kind="ffprobe", inputs=["in.pdf"], params=None
     )
+    assert "ffprobe takes no params" in keyed_problem(kind="ffprobe", inputs=["in.mkv"])
 
 
 def test_media_types() -> None:

@@ -16,20 +16,21 @@ discarded).
 Kinds:
 
 * ``inspect`` — the format detection and, for a PDF, :func:`pdf.inspect`;
-* ``parse`` — the parser selected by the extension; always writes the final
-  no-OCR ``document.v1.json.gz``; when PDF pages carry no text it also
-  writes ``document.partial.v1.json.gz`` (``partial``, no
-  ``normalization_revision``) and lists them in ``result.json``'s
-  ``ocr_pages``, so the broker takes the partial envelope only when OCR is
-  enabled for the run;
-* ``merge`` (amendment A2) — ``in.ocr-receipt.txt`` decoded strictly under
-  the C-03 parsing rules without its signature (the sandbox has no gateway
-  key and trusts nothing in it), ``in.ocr.json`` whose SHA-256 must equal
-  the receipt's ``result_sha256`` and which must be ``JCS(OcrResult)``, and
-  the partial envelope read and fully verified with the identity rebuilt
-  from the manifest and the receipt; the OCR text fills the pages without a
-  text layer, ``ocr_execution`` is copied from the receipt and
-  ``normalization_revision`` uses ``ocr_config = ocr_options_hash``.
+* ``parse`` — the parser selected by the extension. Its OCR plan is every
+  PDF page without a text layer, listed as ``result.json``'s ``ocr_pages``.
+  It writes exactly one envelope (amendment A2 as revised): the partial
+  ``document.partial.v1.json.gz`` (``partial``, no
+  ``normalization_revision``) when ``params.ocr_enabled`` is true and the
+  plan is not empty, otherwise the final no-OCR ``document.v1.json.gz``;
+* ``merge`` (A2 as revised) — the partial envelope, read with every reader
+  check and bound to the manifest's run attempt, and ``in.ocr.json``, which
+  must be exactly ``JCS(OcrResult)`` and hold only planned pages. The final
+  envelope carries the partial's identity and ``producer``; the OCR text
+  fills each returned page; a planned page the gateway did not return keeps
+  no text and leaves the envelope ``partial``. ``ocr_execution`` is
+  ``params.ocr_execution`` and ``normalization_revision`` uses
+  ``ocr_config = ocr_options_hash``. The gateway receipt never reaches the
+  sandbox: ``T42a`` links it to the attested inputs and ``params``.
 """
 
 from __future__ import annotations
@@ -51,14 +52,12 @@ from doctools_m8._jsonstream import (
 )
 from doctools_m8.artifact import (
     DOCUMENT_FILENAME,
-    ArtifactIdentity,
     ArtifactReadError,
     Envelope,
     EnvelopeHeader,
-    OcrExecution,
     Producer,
     ReaderLimits,
-    read_envelope,
+    read_partial_envelope,
     write_envelope,
 )
 from doctools_m8.models import Page, ParsedDocument
@@ -69,12 +68,17 @@ from doctools_m8.revisions import (
     normalization_revision,
     parse_revision,
 )
-from doctools_m8.sandbox.manifest import EnvelopeParams, ParentRef, media_type_of
+from doctools_m8.sandbox.manifest import (
+    MergeParams,
+    Params,
+    ParentRef,
+    ParseParams,
+    media_type_of,
+)
 from doctools_m8.sandbox.settings import Caps
 from doctools_m8.sandbox.statuses import MERGE_INPUTS
 
-if TYPE_CHECKING:  # pragma: no cover - the sandbox extra provides them
-    from ai_sdk_m8.jobcontext import OcrReceiptPayload
+if TYPE_CHECKING:  # pragma: no cover - the sandbox extra provides it
     from ai_sdk_m8.schemas.ocr import OcrResult
 
 __all__ = [
@@ -99,18 +103,14 @@ PARTIAL_FILENAME: Final = "document.partial.v1.json.gz"
 _IN: Final = "../in"
 _PDF_MAGIC: Final = b"%PDF-"
 _PDF_HEADER_WINDOW: Final = 1024
-_RECEIPT_MAX_BYTES: Final = 4 * 1024
-_SIGNATURE_BYTES: Final = 64
 _STEP: Final = 1024 * 1024
 
 INPUT_INVALID_CODES: Final = frozenset(
     {
         "format_mismatch",
         "identity_invalid",
-        "receipt_invalid",
         "ocr_mismatch",
         "envelope_invalid",
-        "parser_mismatch",
     }
 )
 """Codes that end the invocation ``input_invalid``; every other one is ``failed``."""
@@ -137,7 +137,7 @@ class Spec(BaseModel):
     inputs: tuple[str, ...]
     caps: Caps
     parent: ParentRef
-    envelope: EnvelopeParams | None
+    params: Params | None
     produced_at: str
 
 
@@ -256,16 +256,10 @@ def _producer(parser: DocumentParser) -> Producer:
     )
 
 
-def _identity(spec: Spec, source_sha256: str, parse_rev: str) -> dict[str, object]:
-    if spec.envelope is None:  # pragma: no cover - the manifest rules require it
+def _params[P: (ParseParams, MergeParams)](spec: Spec, kind: type[P]) -> P:
+    if not isinstance(spec.params, kind):  # pragma: no cover - the manifest rules
         raise ChildFailure("identity_invalid")
-    return {
-        "object_id": spec.envelope.object_id,
-        "run_id": spec.parent.id,
-        "attempt": spec.parent.attempt,
-        "source_sha256": source_sha256,
-        "parse_revision": parse_rev,
-    }
+    return spec.params
 
 
 def _header(**fields: object) -> EnvelopeHeader:
@@ -283,6 +277,7 @@ def _write_document(
 
 
 def _parse(spec: Spec) -> dict[str, object]:
+    params = _params(spec, ParseParams)
     name, extension = _format(spec)
     _, source_sha256 = _sha256_of(name)
     parser = _parser_for(extension, spec.caps)
@@ -290,25 +285,32 @@ def _parse(spec: Spec) -> dict[str, object]:
     parse_rev = parse_revision(
         source_sha256, parser.name, parser.version, parser.config
     )
-    identity = _identity(spec, source_sha256, parse_rev)
-    producer = _producer(parser)
-    common = {**identity, "producer": producer, "produced_at": spec.produced_at}
-    final = _header(
-        **common,
-        normalization_revision=normalization_revision(
-            parse_rev, document_sha256(document)
-        ),
-        partial=False,
-    )
-    _write_document(DOCUMENT_FILENAME, document, final)
+    common = {
+        "object_id": params.object_id,
+        "run_id": spec.parent.id,
+        "attempt": spec.parent.attempt,
+        "source_sha256": source_sha256,
+        "parse_revision": parse_rev,
+        "producer": _producer(parser),
+        "produced_at": spec.produced_at,
+    }
     ocr_pages = (
         [page.page_number for page in document.pages if not page.blocks]
         if extension == "pdf"
         else []
     )
-    if ocr_pages:
+    if params.ocr_enabled and ocr_pages:
         partial = _header(**common, normalization_revision=None, partial=True)
         _write_document(PARTIAL_FILENAME, document, partial)
+    else:
+        final = _header(
+            **common,
+            normalization_revision=normalization_revision(
+                parse_rev, document_sha256(document)
+            ),
+            partial=False,
+        )
+        _write_document(DOCUMENT_FILENAME, document, final)
     return {
         "format": extension,
         "parser": parser.name,
@@ -323,41 +325,11 @@ def _parse(spec: Spec) -> dict[str, object]:
 # -- merge ------------------------------------------------------------------
 
 
-def _receipt(name: str) -> OcrReceiptPayload:
-    """The OCR receipt's payload, decoded under C-03 without its signature."""
-    from ai_sdk_m8.jobcontext import OcrReceiptPayload
-    from ai_sdk_m8.signed import (
-        SignedObjectError,
-        b64url_decode,
-        parse_strict,
-    )
-    from ai_sdk_m8.signed import (
-        canonicalize as signed_canonicalize,
-    )
-
-    raw = _read_capped(name, _RECEIPT_MAX_BYTES)
-    try:
-        token = raw.decode("ascii")
-        parts = token.split(".")
-        if len(parts) != 2:
-            raise ChildFailure("receipt_invalid")
-        payload_jcs = b64url_decode(parts[0])
-        if len(b64url_decode(parts[1])) != _SIGNATURE_BYTES:
-            raise ChildFailure("receipt_invalid")
-        body = parse_strict(payload_jcs)
-        if signed_canonicalize(body) != payload_jcs:
-            raise ChildFailure("receipt_invalid")
-        return OcrReceiptPayload.model_validate(body)
-    except (UnicodeDecodeError, SignedObjectError, ValidationError):
-        raise ChildFailure("receipt_invalid") from None
-
-
-def _ocr_result(name: str, caps: Caps, expected_sha256: str) -> OcrResult:
+def _ocr_result(name: str, caps: Caps) -> OcrResult:
+    """``in.ocr.json``: exactly ``JCS(OcrResult)``, within the caps."""
     from ai_sdk_m8.schemas.ocr import OcrResult
 
     data = _read_capped(name, caps.max_input_bytes)
-    if hashlib.sha256(data).hexdigest() != expected_sha256:
-        raise ChildFailure("ocr_mismatch")
     limits = DecoderLimits(
         max_depth=16,
         max_string_bytes=caps.max_text_bytes,
@@ -379,48 +351,45 @@ def _ocr_result(name: str, caps: Caps, expected_sha256: str) -> OcrResult:
 
 def _apply_ocr(
     document: ParsedDocument, ocr: OcrResult
-) -> tuple[ParsedDocument, list[int]]:
-    """Fill each page without text from its OCR page; return the pages filled."""
+) -> tuple[ParsedDocument, list[int], list[int]]:
+    """
+    Fill the planned pages the OCR returned; ``(merged, filled, missing)``.
+
+    The plan is every page without text. An OCR page outside it means the
+    OCR ran with other options than the plan's (``ocr_mismatch``).
+    """
     from doctools_m8.pdf import split_blocks
 
     pages = list(document.pages)
-    filled: list[int] = []
-    for ocr_page in ocr.pages:
-        number = ocr_page.index + 1
-        if number > len(pages):
-            raise ChildFailure("ocr_mismatch")
-        page = pages[number - 1]
-        if page.blocks:
-            continue
+    planned = [page.page_number for page in pages if not page.blocks]
+    filled = [ocr_page.index + 1 for ocr_page in ocr.pages]
+    if not set(filled) <= set(planned):
+        raise ChildFailure("ocr_mismatch")
+    for ocr_page, number in zip(ocr.pages, filled, strict=True):
         blocks = [
             block.model_copy(update={"source": "ocr"})
             for block in split_blocks(ocr_page.markdown, number)
         ]
         pages[number - 1] = Page.model_validate(
             {
-                **page.model_dump(),
+                **pages[number - 1].model_dump(),
                 "ocr": True,
                 "blocks": [b.model_dump() for b in blocks],
             }
         )
-        filled.append(number)
     merged = ParsedDocument.model_validate(
         {**document.model_dump(), "pages": [p.model_dump() for p in pages]}
     )
-    return merged, filled
+    missing = sorted(set(planned) - set(filled))
+    return merged, filled, missing
 
 
-def _read_partial(
-    spec: Spec, name: str, identity: dict[str, object], producer: Producer
-) -> Envelope:
-    """The partial envelope of the same source, parse and producer, or a failure."""
+def _read_partial(spec: Spec, name: str) -> Envelope:
+    """The partial envelope of this run attempt, fully verified."""
     size, sha256 = _sha256_of(name)
     try:
-        expected = ArtifactIdentity.model_validate(
-            {**identity, "normalization_revision": None}
-        )
         with open(_input(name), "rb") as handle:
-            envelope = read_envelope(
+            return read_partial_envelope(
                 handle,
                 expected_size=size,
                 expected_sha256=sha256,
@@ -429,45 +398,31 @@ def _read_partial(
                     max_text_bytes=spec.caps.max_text_bytes,
                     max_pages=spec.caps.max_pages,
                 ),
-                expected_identity=expected,
+                run_id=spec.parent.id,
+                attempt=spec.parent.attempt,
             )
-    except (ArtifactReadError, ValidationError):
-        raise ChildFailure("envelope_invalid") from None
-    if not envelope.partial or envelope.ocr_execution is not None:
-        raise ChildFailure("envelope_invalid")
-    if envelope.producer != producer:
-        raise ChildFailure("parser_mismatch")
-    return envelope
+    except ArtifactReadError as exc:
+        code = "identity_invalid" if exc.code == "identity_mismatch" else None
+        raise ChildFailure(code or "envelope_invalid") from None
 
 
 def _merge(spec: Spec) -> dict[str, object]:
-    from doctools_m8.pdf import PdfiumParser
-
-    partial_name, ocr_name, receipt_name = MERGE_INPUTS
-    receipt = _receipt(receipt_name)
-    ocr = _ocr_result(ocr_name, spec.caps, receipt.result_sha256)
-    source_sha256 = receipt.input_sha256
-    parser = PdfiumParser()
-    parse_rev = parse_revision(
-        source_sha256, parser.name, parser.version, parser.config
-    )
-    identity = _identity(spec, source_sha256, parse_rev)
-    envelope = _read_partial(spec, partial_name, identity, _producer(parser))
-    merged, filled = _apply_ocr(envelope.document, ocr)
-    execution = OcrExecution(
-        profile_key=receipt.profile_key,
-        execution_identity=receipt.execution_identity,
-        ocr_options_hash=receipt.ocr_options_hash,
-        execution_id=receipt.execution_id,
-    )
-    missing = [p.page_number for p in merged.pages if not p.blocks and not p.ocr]
+    execution = _params(spec, MergeParams).ocr_execution
+    partial_name, ocr_name = MERGE_INPUTS
+    envelope = _read_partial(spec, partial_name)
+    ocr = _ocr_result(ocr_name, spec.caps)
+    merged, filled, missing = _apply_ocr(envelope.document, ocr)
     header = _header(
-        **identity,
+        object_id=envelope.object_id,
+        run_id=envelope.run_id,
+        attempt=envelope.attempt,
+        source_sha256=envelope.source_sha256,
+        parse_revision=envelope.parse_revision,
         producer=envelope.producer,
         produced_at=spec.produced_at,
         ocr_execution=execution,
         normalization_revision=normalization_revision(
-            parse_rev,
+            envelope.parse_revision,
             document_sha256(merged),
             ocr_profile_key=execution.profile_key,
             ocr_execution=execution.execution_identity,
@@ -477,11 +432,10 @@ def _merge(spec: Spec) -> dict[str, object]:
     )
     _write_document(DOCUMENT_FILENAME, merged, header)
     return {
-        "parse_revision": parse_rev,
-        "source_sha256": source_sha256,
+        "parse_revision": envelope.parse_revision,
+        "source_sha256": envelope.source_sha256,
         "ocr_pages": filled,
         "missing_pages": missing,
-        "execution_id": execution.execution_id,
     }
 
 

@@ -92,7 +92,7 @@ def test_reservation_arithmetic(config: SandboxSettings) -> None:
         + admission.RECORD_BYTES
         + one.inodes * 4096  # a block for every entry, directories included
     )
-    assert ceiling_reservation(config, 4096) == reservation_for(3, caps, config, 4096)
+    assert ceiling_reservation(config, 4096) == reservation_for(2, caps, config, 4096)
 
 
 def test_admission_publishes_a_complete_root_owned_claim(

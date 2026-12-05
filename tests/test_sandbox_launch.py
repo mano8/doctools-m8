@@ -9,6 +9,7 @@ real kill-by-uid convergence under attempt uids.
 from __future__ import annotations
 
 import os
+import resource
 import signal
 import sys
 import time
@@ -22,15 +23,16 @@ from doctools_m8.sandbox.fsutil import O_DIR
 from doctools_m8.sandbox.launch import (
     ChildSpec,
     LaunchError,
+    cpu_limits,
     measure_outputs,
     run_child,
 )
 from doctools_m8.sandbox.procs import Reaper
-from doctools_m8.sandbox.seccomp import export_bpf, install
+from doctools_m8.sandbox.seccomp import install, load_program
 from doctools_m8.sandbox.settings import Caps
 from tests.sandbox_support import SMALL_CAPS, group_launch
 
-INSTALL = install(export_bpf())
+INSTALL = install(load_program())
 
 
 @pytest.fixture
@@ -152,6 +154,43 @@ def test_death_by_sigxfsz_is_an_output_breach(tmp_path: Path, out_fd: int) -> No
     assert result.returncode == -signal.SIGXFSZ
     assert result.killed == "output_bytes"
     assert (tmp_path / "out" / "big").stat().st_size == 100000
+
+
+BUSY = "while True:\n    pass\n"
+
+
+def test_the_cpu_cap_ends_the_child_with_sigxcpu(out_fd: int) -> None:
+    # Soft limit at the cap: the kernel's SIGXCPU says why the child died.
+    started = time.monotonic()
+    result = run(spec(out_fd, BUSY, lease=30, cpu_seconds=1))
+    assert result.returncode == -signal.SIGXCPU
+    assert result.killed == "cpu" and result.converged
+    assert time.monotonic() - started < 15
+
+
+def test_a_child_that_ignores_sigxcpu_dies_at_the_hard_limit(out_fd: int) -> None:
+    # One second later SIGKILL ends it: an ordinary failure, not a cap breach.
+    code = "import signal\nsignal.signal(signal.SIGXCPU, signal.SIG_IGN)\n" + BUSY
+    result = run(spec(out_fd, code, lease=30, cpu_seconds=1))
+    assert result.returncode == -signal.SIGKILL
+    assert result.killed is None
+
+
+@pytest.mark.parametrize(
+    ("seconds", "current_hard", "expected"),
+    [
+        (30, resource.RLIM_INFINITY, (30, 31)),
+        (30, 100, (30, 31)),
+        (30, 31, (30, 31)),
+        (30, 20, (19, 20)),
+        (30, 1, (1, 1)),
+        (1, resource.RLIM_INFINITY, (1, 2)),
+    ],
+)
+def test_cpu_limits_keep_a_second_between_soft_and_hard(
+    seconds: int, current_hard: int, expected: tuple[int, int]
+) -> None:
+    assert cpu_limits(seconds, current_hard) == expected
 
 
 def test_the_filter_applies_to_the_child(out_fd: int) -> None:

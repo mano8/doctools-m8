@@ -16,10 +16,11 @@ host's ``/proc``.
    the killed one again: its claim is a tombstone. Once its lease and the
    grace have passed, they sweep its orphaned private tree, while the later
    job's status and outbox stay.
-2. **Replicas racing.** Three replicas share a burst of 24 jobs; one is
-   killed mid-burst, possibly holding the admission lock. Every job is
-   claimed exactly once and completed once, except at most the one the
-   killed replica was running.
+2. **Replicas racing.** Three replicas, each with its own attempt-uid
+   range, share a burst of 24 jobs; a fourth whose range overlaps two live
+   ones refuses to start. One replica is killed mid-burst, possibly holding
+   the admission lock. Every job is claimed exactly once and completed once,
+   except at most the one the killed replica was running.
 
     python3 tests/docker/scenarios.py [image]
 """
@@ -58,7 +59,11 @@ BROKER = {
     "volume_bytes": 1 << 50,
     "volume_inodes": 1 << 40,
 }
-ATTEMPT_UIDS = range(200_000, 201_000)  # the default SANDBOX_UID_BASE/COUNT
+UID_BASE = 200_000
+UIDS_PER_REPLICA = 100
+ATTEMPT_UIDS = range(UID_BASE, UID_BASE + 4 * UIDS_PER_REPLICA)
+"""Replica ``n``'s own range starts at ``UID_BASE + n * UIDS_PER_REPLICA``:
+supervisors sharing a volume must hold disjoint ranges or refuse to start."""
 LEASE_GRACE_SECONDS = 60
 CAPS = {
     "max_pages": 2000,
@@ -102,7 +107,7 @@ for job in json.loads(sys.argv[2]):
         "produced_at": "2026-12-05T10:00:00Z",
     }
     if job["kind"] == "parse":
-        body["envelope"] = {"object_id": "obj-" + invocation_id[:8]}
+        body["params"] = {"object_id": "obj-" + invocation_id[:8], "ocr_enabled": False}
     temporary = entry / ".job.json.tmp"
     temporary.write_bytes(json.dumps(body).encode())
     os.rename(temporary, entry / "job.json")  # the manifest appears whole, last
@@ -178,6 +183,26 @@ class Deployment:
         docker("volume", "create", self.volume)
 
     def start(self, name: str) -> str:
+        container = self.run(name, UID_BASE + len(self.replicas) * UIDS_PER_REPLICA)
+        wait_for(f"{container} to start", lambda: self.started(container), 60)
+        return container
+
+    def refused(self, name: str, uid_base: int) -> str:
+        """Start a replica that must refuse; the detail it gave."""
+        container = self.run(name, uid_base)
+        wait_for(f"{container} to exit", lambda: not self.running(container), 60)
+        code = docker("inspect", "-f", "{{.State.ExitCode}}", container).strip()
+        assert code == "1", code
+        logs = subprocess.run(
+            ["docker", "logs", container], capture_output=True, text=True, check=False
+        )
+        for line in logs.stderr.splitlines():  # the refusal goes to stderr
+            event = json.loads(line) if line.startswith("{") else {}
+            if event.get("event") == "refused":
+                return str(event["detail"])
+        raise AssertionError(f"{container} exited without a refusal: {logs.stderr}")
+
+    def run(self, name: str, uid_base: int) -> str:
         container = f"{self.volume}-{name}"
         docker(
             "run",
@@ -201,20 +226,27 @@ class Deployment:
             "SANDBOX_VOLUME_RESERVE_INODES=0",
             "-e",
             "SANDBOX_GC_INTERVAL_SECONDS=1",
+            "-e",
+            f"WORKER_SANDBOX_UID_BASE={uid_base}",
+            "-e",
+            f"WORKER_SANDBOX_UID_COUNT={UIDS_PER_REPLICA}",
             IMAGE,
             "python",
             "-m",
             "doctools_m8.sandbox",
         )
         self.replicas.append(container)
-        wait_for(f"{container} to start", lambda: self.started(container), 60)
         return container
+
+    def running(self, container: str) -> bool:
+        return (
+            docker("inspect", "-f", "{{.State.Running}}", container).strip() == "true"
+        )
 
     def started(self, container: str) -> bool:
         if '"event": "started"' in docker("logs", container, check=False):
             return True
-        running = docker("inspect", "-f", "{{.State.Running}}", container).strip()
-        if running != "true":
+        if not self.running(container):
             raise AssertionError(docker("logs", container, check=False))
         return False
 
@@ -331,6 +363,9 @@ def replicas_racing(keys: Path) -> None:
     d = Deployment("race", keys)
     try:
         first, *_ = [d.start(name) for name in ("r0", "r1", "r2")]
+        # Its range meets r1's last and r2's first uids: a running holder refuses.
+        detail = d.refused("r3", UID_BASE + UIDS_PER_REPLICA * 3 // 2)
+        assert "a running supervisor holds attempt uids" in detail, detail
         ids = d.submit(*(job("inspect", f"run-{n}", lease=30) for n in range(24)))
         wait_for("a few completions", lambda: len(d.observe()["status"]) >= 3, 60)
         docker("kill", first)
@@ -355,8 +390,9 @@ def replicas_racing(keys: Path) -> None:
         assert len(replicas) >= 2, replicas
         assert not attempt_pids()
         print(
-            f"replicas racing: {len(ids)} jobs, {len(replicas)} replicas claimed, "
-            f"{len(orphans)} orphan of the killed replica, none twice"
+            f"replicas racing: an overlapping range refused; {len(ids)} jobs, "
+            f"{len(replicas)} replicas claimed, {len(orphans)} orphan of the "
+            "killed replica, none twice"
         )
     except AssertionError:
         d.dump()

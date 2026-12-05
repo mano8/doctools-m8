@@ -6,10 +6,11 @@ its structured form ``{record, kid, sig}`` (domain
 ``m8.doctools.sandbox-attestation.v1``), encoded as JCS. The record carries
 the invocation identity, its parent, the clamped caps, the digests of the
 private input copies and of the published outputs, stream counts, the
-broker-declared ``produced_at`` and ``envelope`` (A2) as received, the
-supervisor-clock ``claimed_at``/``completed_at`` (audit metadata only), and
-``runtime``: application-level provenance from the trusted supervisor, not
-remote attestation of the running image.
+broker-declared ``produced_at`` and ``params`` (A2) as received, why a
+``killed`` child was killed (``kill_reason``), the supervisor-clock
+``claimed_at``/``completed_at`` (audit metadata only), and ``runtime``:
+application-level provenance from the trusted supervisor, not remote
+attestation of the running image.
 
 Fields the invocation never had (no keyed manifest field, no child) are
 omitted, never ``null``. The file is written atomically (temporary file
@@ -28,9 +29,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from doctools_m8.sandbox.custody import FileDigest
 from doctools_m8.sandbox.fsutil import FsError, read_capped, replace_record
-from doctools_m8.sandbox.launch import Streams
+from doctools_m8.sandbox.launch import KillReason, Streams
 from doctools_m8.sandbox.layout import RECORD_MODE, Identity
-from doctools_m8.sandbox.manifest import EnvelopeParams, ParentRef
+from doctools_m8.sandbox.manifest import Params, ParentRef
 from doctools_m8.sandbox.settings import Caps
 from doctools_m8.sandbox.statuses import ATTESTATION_DOMAIN, Kind, Status
 
@@ -73,7 +74,8 @@ class StatusRecord(_Model):
     ordinal: int | None = None
     kind: Kind | None = None
     caps: Caps | None = None
-    envelope: EnvelopeParams | None = None
+    params: Params | None = None
+    kill_reason: KillReason | None = None
     inputs: tuple[FileDigest, ...] = ()
     outputs: tuple[FileDigest, ...] = ()
     streams: Streams | None = None

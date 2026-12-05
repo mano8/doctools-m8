@@ -72,6 +72,7 @@ __all__ = [
     "WrittenArtifact",
     "read_chunks",
     "read_envelope",
+    "read_partial_envelope",
     "write_chunks",
     "write_envelope",
 ]
@@ -572,16 +573,15 @@ def _check_identity(
             raise ArtifactReadError("identity_mismatch", f"{name} differs")
 
 
-def read_envelope(
+def _read_document(
     fh: IO[bytes],
     *,
     expected_size: int,
     expected_sha256: str,
     limits: ReaderLimits,
-    expected_identity: ArtifactIdentity,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float],
 ) -> Envelope:
-    """Read and fully verify a ``document.v1.json.gz`` (D-26, D-34, ``S-14``)."""
+    """Every check of :func:`read_envelope` but the identity comparison."""
     caps = (
         PathCap(("document", "pages"), limits.max_pages, "max_pages"),
         PathCap(("document", "pages", "*", "blocks"), limits.max_blocks, "max_blocks"),
@@ -611,7 +611,69 @@ def read_envelope(
         raise ArtifactReadError(
             "document_sha256_mismatch", "document_sha256 differs from the content"
         )
+    return envelope
+
+
+def read_envelope(
+    fh: IO[bytes],
+    *,
+    expected_size: int,
+    expected_sha256: str,
+    limits: ReaderLimits,
+    expected_identity: ArtifactIdentity,
+    clock: Callable[[], float] = time.monotonic,
+) -> Envelope:
+    """Read and fully verify a ``document.v1.json.gz`` (D-26, D-34, ``S-14``)."""
+    envelope = _read_document(
+        fh,
+        expected_size=expected_size,
+        expected_sha256=expected_sha256,
+        limits=limits,
+        clock=clock,
+    )
     _check_identity(envelope, expected_identity)
+    return envelope
+
+
+def read_partial_envelope(
+    fh: IO[bytes],
+    *,
+    expected_size: int,
+    expected_sha256: str,
+    limits: ReaderLimits,
+    run_id: str,
+    attempt: int,
+    clock: Callable[[], float] = time.monotonic,
+) -> Envelope:
+    """
+    Read and verify a partial envelope of one run attempt, for the OCR merge.
+
+    Every :func:`read_envelope` check runs, then the envelope must be
+    ``partial`` with no ``normalization_revision``, no ``ocr_execution`` and
+    no OCR page, and carry ``run_id`` and ``attempt``. Its ``object_id``,
+    ``source_sha256`` and ``parse_revision`` are returned unchecked: the merge
+    carries them into the final envelope, whose reader compares them with
+    the database (C-16, amendment A2 as revised). Failures raise
+    :class:`ArtifactReadError` with ``schema_invalid`` (not a partial
+    envelope) or ``identity_mismatch`` (another run attempt).
+    """
+    envelope = _read_document(
+        fh,
+        expected_size=expected_size,
+        expected_sha256=expected_sha256,
+        limits=limits,
+        clock=clock,
+    )
+    unmerged = (
+        envelope.partial
+        and envelope.normalization_revision is None
+        and envelope.ocr_execution is None
+        and envelope.counts.ocr_pages == 0
+    )
+    if not unmerged:
+        raise ArtifactReadError("schema_invalid", "not an unmerged partial envelope")
+    if (envelope.run_id, envelope.attempt) != (run_id, attempt):
+        raise ArtifactReadError("identity_mismatch", "run_id or attempt differs")
     return envelope
 
 

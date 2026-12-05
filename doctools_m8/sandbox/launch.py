@@ -7,16 +7,17 @@ before the uid change), ``close_fds``, a sanitized environment, stdin
 ``/dev/null`` and stdout/stderr on supervisor-owned pipes. Between ``fork``
 and ``exec`` it lowers its rlimits (``AS``, ``CPU``, ``FSIZE`` =
 ``max_output_bytes``, ``NOFILE``, ``NPROC``, ``CORE = 0``), sets
-``NO_NEW_PRIVS`` and installs the exported seccomp program.
+``NO_NEW_PRIVS`` and installs the pinned seccomp program.
 
 The supervisor then drains both streams (counted up to ``max_stream_bytes``
 and discarded; never logged), polls ``out/`` every watch interval (bytes and
 entry count, walked through the held descriptor), and kills at the lease or
 on a cap breach. A child the kernel ended with ``SIGXFSZ`` (``RLIMIT_FSIZE``:
 a native binary such as ``ffprobe`` does not survive it) breached the
-output cap too. Whatever ends the run, :func:`~procs.converge` kills every
-process of the uid before this function returns, so the outputs never
-change afterwards.
+output cap too, and one it ended with ``SIGXCPU`` (``RLIMIT_CPU``'s soft
+limit, one second below its hard one) the CPU cap. Whatever ends the run,
+:func:`~procs.converge` kills every process of the uid before this function
+returns, so the outputs never change afterwards.
 """
 
 from __future__ import annotations
@@ -44,8 +45,10 @@ __all__ = [
     "CHILD_NOFILE",
     "ChildRun",
     "ChildSpec",
+    "KillReason",
     "LaunchError",
     "Streams",
+    "cpu_limits",
     "measure_outputs",
     "run_child",
 ]
@@ -62,7 +65,17 @@ CHILD_ENV: Final = {
 
 _READ_BYTES: Final = 64 * 1024
 
-KillReason = Literal["lease", "output_bytes", "output_files"]
+KillReason = Literal["lease", "output_bytes", "output_files", "cpu"]
+"""
+Why a child ended ``killed``: its lease, the watchdog or ``SIGXFSZ`` (output
+bytes), the watchdog (output files), or ``SIGXCPU`` (CPU).
+"""
+
+_SIGNALLED: Final[dict[int | None, KillReason]] = {
+    -signal.SIGXFSZ: "output_bytes",  # the kernel enforced the cap a write reached
+    -signal.SIGXCPU: "cpu",  # RLIMIT_CPU's soft limit
+}
+"""The deaths by a cap the kernel enforces, by the child's negative exit code."""
 
 
 class LaunchError(RuntimeError):
@@ -111,17 +124,6 @@ class ChildRun:
     streams: Streams
 
 
-def _limits(caps: Caps) -> tuple[tuple[int, int], ...]:
-    return (
-        (resource.RLIMIT_AS, caps.memory_bytes),
-        (resource.RLIMIT_CPU, caps.cpu_seconds),
-        (resource.RLIMIT_FSIZE, caps.max_output_bytes),
-        (resource.RLIMIT_NOFILE, CHILD_NOFILE),
-        (resource.RLIMIT_NPROC, caps.nproc),
-        (resource.RLIMIT_CORE, 0),
-    )
-
-
 def _lowered(which: int, value: int) -> tuple[int, int]:
     """
     ``(soft, hard)`` both at ``min(value, current hard limit)``.
@@ -136,12 +138,45 @@ def _lowered(which: int, value: int) -> tuple[int, int]:
     return value, value
 
 
+def cpu_limits(seconds: int, current_hard: int) -> tuple[int, int]:
+    """
+    ``RLIMIT_CPU``'s ``(soft, hard)``: the cap, then one second more.
+
+    The kernel signals ``SIGXCPU`` at the soft limit, which ends an ordinary
+    child and tells the supervisor why; ``SIGKILL`` at the hard limit ends
+    one that ignores the signal. With soft equal to hard the kernel sends
+    ``SIGKILL`` at once, which no one can tell from any other kill. Never
+    above ``current_hard``: below it, the soft limit stays a second under.
+    """
+    hard = seconds + 1
+    if current_hard != resource.RLIM_INFINITY:
+        hard = min(hard, current_hard)
+    return max(min(seconds, hard - 1), min(hard, 1)), hard
+
+
+def _limits(caps: Caps) -> tuple[tuple[int, int, int], ...]:
+    """``(resource, soft, hard)`` of every child rlimit, computed before ``fork``."""
+    lowered = [
+        (which, *_lowered(which, value))
+        for which, value in (
+            (resource.RLIMIT_AS, caps.memory_bytes),
+            (resource.RLIMIT_FSIZE, caps.max_output_bytes),
+            (resource.RLIMIT_NOFILE, CHILD_NOFILE),
+            (resource.RLIMIT_NPROC, caps.nproc),
+            (resource.RLIMIT_CORE, 0),
+        )
+    ]
+    _, cpu_hard = resource.getrlimit(resource.RLIMIT_CPU)
+    lowered.append((resource.RLIMIT_CPU, *cpu_limits(caps.cpu_seconds, cpu_hard)))
+    return tuple(lowered)
+
+
 def _preexec(spec: ChildSpec) -> Callable[[], None]:
     limits = _limits(spec.caps)
 
     def setup() -> None:  # pragma: no cover - runs between fork and exec
-        for which, value in limits:
-            resource.setrlimit(which, _lowered(which, value))
+        for which, soft, hard in limits:
+            resource.setrlimit(which, (soft, hard))
         spec.install_filter()
 
     return setup
@@ -306,8 +341,8 @@ def run_child(
     selector.close()
     status = reaper.statuses.pop(process.pid, None)
     process.returncode = None if status is None else os.waitstatus_to_exitcode(status)
-    if killed is None and process.returncode == -signal.SIGXFSZ:
-        killed = "output_bytes"  # the kernel enforced the cap a write reached
+    if killed is None:
+        killed = _SIGNALLED.get(process.returncode)
     return ChildRun(
         returncode=process.returncode,
         killed=killed,

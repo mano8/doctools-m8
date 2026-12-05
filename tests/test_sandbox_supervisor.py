@@ -31,7 +31,7 @@ from doctools_m8.sandbox.admission import Consumed
 from doctools_m8.sandbox.argv import child_argv
 from doctools_m8.sandbox.launch import ChildRun, ChildSpec, LaunchError, Streams
 from doctools_m8.sandbox.procs import Reaper
-from doctools_m8.sandbox.seccomp import export_bpf, install
+from doctools_m8.sandbox.seccomp import install, load_program
 from doctools_m8.sandbox.settings import SandboxSettings
 from doctools_m8.sandbox.status import Runtime, Signer
 from doctools_m8.sandbox.supervisor import (
@@ -50,7 +50,7 @@ from tests.sandbox_support import (
     volume,
 )
 
-INSTALL = install(export_bpf())
+INSTALL = install(load_program())
 SIGNER = Signer(generate_seed())
 RUNTIME = Runtime(
     doctools_version="0.1.0",
@@ -196,7 +196,8 @@ def test_a_parse_runs_to_a_signed_published_status(
         record["inputs"][0]["name"] == "in.txt"
         and record["inputs"][0]["size_bytes"] == 6
     )
-    assert record["envelope"] == {"object_id": "obj-1"} and "streams" in record
+    assert record["params"] == {"object_id": "obj-1", "ocr_enabled": True}
+    assert "streams" in record and "kill_reason" not in record
     claim = json.loads((h.work / "alpha" / ".claims" / invocation_id).read_bytes())
     assert record["claim_token"] == claim["claim_token"]
     entry = h.work / "alpha" / ".out" / invocation_id
@@ -401,6 +402,80 @@ def test_nothing_is_published_unless_the_outputs_validate(
     record = h.status(invocation_id)
     assert record["status"] == status and record["outputs"] == []
     assert h.tree(".out") == [] and h.tree(".exec") == []
+
+
+def writes(*names: str) -> Callable[[int], None]:
+    def write(fd: int) -> None:
+        for name in names:
+            write_file(name)(fd)
+
+    return write
+
+
+PARTIAL = "document.partial.v1.json.gz"
+FINAL = "document.v1.json.gz"
+
+
+@pytest.mark.parametrize(
+    ("ocr_enabled", "names", "status"),
+    [
+        (True, ("result.json", PARTIAL), "done"),
+        (True, ("result.json", FINAL), "done"),
+        (False, ("result.json", FINAL), "done"),
+        (False, ("result.json", PARTIAL), "output_invalid"),
+        (True, ("result.json", FINAL, PARTIAL), "output_invalid"),
+        (True, (FINAL,), "output_invalid"),
+    ],
+    ids=[
+        "partial-with-ocr",
+        "final-with-ocr",
+        "final-without-ocr",
+        "partial-without-ocr",
+        "both-envelopes",
+        "no-result",
+    ],
+)
+def test_a_done_parse_publishes_exactly_one_envelope(
+    make: Callable[..., Harness], ocr_enabled: bool, names: tuple[str, ...], status: str
+) -> None:
+    h = make(launch=stub(0, write=writes(*names)))
+    params = {"object_id": "obj-1", "ocr_enabled": ocr_enabled}
+    invocation_id = h.submit(
+        {"in.pdf": b"%PDF-1.7\n"}, inputs=("in.pdf",), params=params
+    )
+    assert h.sup.turn()
+    record = h.status(invocation_id)
+    assert record["status"] == status
+    published = sorted(output["name"] for output in record["outputs"])
+    assert published == (sorted(names) if status == "done" else [])
+
+
+def test_a_done_merge_publishes_the_final_envelope_only(
+    make: Callable[..., Harness],
+) -> None:
+    h = make(launch=stub(0, write=writes("result.json", FINAL)))
+    files = {"in.document.partial.v1.json.gz": b"p", "in.ocr.json": b"{}"}
+    invocation_id = h.submit(files, kind="merge", inputs=tuple(files))
+    assert h.sup.turn()
+    record = h.status(invocation_id)
+    assert record["status"] == "done" and record["kind"] == "merge"
+    assert record["params"]["ocr_execution"]["profile_key"] == "ocr-default"
+    assert sorted(output["name"] for output in record["outputs"]) == [
+        FINAL,
+        "result.json",
+    ]
+
+
+@pytest.mark.parametrize("reason", ["lease", "output_bytes", "output_files", "cpu"])
+def test_a_killed_child_s_status_says_why(
+    make: Callable[..., Harness], reason: str
+) -> None:
+    h = make(launch=stub(None, killed=reason, write=write_file("result.json")))
+    invocation_id = h.submit({"in.txt": b"x"})
+    assert h.sup.turn()
+    record = h.status(invocation_id)
+    assert (record["status"], record["kill_reason"]) == ("killed", reason)
+    assert record["outputs"] == [] and h.tree(".out") == []
 
 
 def test_an_unwritable_status_withdraws_the_outbox_entry(

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import gzip
 import hashlib
 import json
 import os
@@ -24,14 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from ai_sdk_m8.signed import (
-    Domain,
-    derive_kid,
-    generate_seed,
-    public_key_from_seed,
-    sign_object,
-    write_seed_file,
-)
+from ai_sdk_m8.signed import generate_seed, write_seed_file
 
 from doctools_m8._jcs import canonicalize
 from doctools_m8.sandbox import seccomp, startup
@@ -56,7 +50,7 @@ from tests.privileged.harness import (
     hostile,
     residue,
 )
-from tests.sandbox_support import BROKER_GID, broker
+from tests.sandbox_support import BROKER_GID, OCR_EXECUTION, broker
 
 pytestmark = pytest.mark.skipif(
     not PRIVILEGED, reason="needs the D-25 container (tests/docker/run-privileged.sh)"
@@ -64,6 +58,9 @@ pytestmark = pytest.mark.skipif(
 
 
 # -- the genuine child -------------------------------------------------------------
+
+
+EXPECTED_MERGE = ("parse_revision", "source_sha256", "ocr_pages", "missing_pages")
 
 
 def test_inspect_parse_and_merge_end_to_end(deploy: Callable[..., Deployment]) -> None:
@@ -79,7 +76,13 @@ def test_inspect_parse_and_merge_end_to_end(deploy: Callable[..., Deployment]) -
     parsed = d.submit({"in.pdf": pdf}, kind="parse", inputs=("in.pdf",), ordinal=2)
     assert d.sup.turn()
     assert d.status(parsed)["status"] == "done"
-    assert json.loads(d.output(parsed))["ocr_pages"] == [2]
+    parsed_result = json.loads(d.output(parsed))
+    assert parsed_result["ocr_pages"] == [2]
+    # One envelope: the partial, since OCR is enabled and page 2 has no text.
+    assert sorted(os.listdir(d.alpha / ".out" / parsed)) == [
+        "document.partial.v1.json.gz",
+        "result.json",
+    ]
     entry = d.alpha / ".out" / parsed
     info = entry.stat()
     assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (
@@ -102,41 +105,34 @@ def test_inspect_parse_and_merge_end_to_end(deploy: Callable[..., Deployment]) -
             ]
         }
     )
-    seed = generate_seed()
-    receipt = {
-        "v": 1,
-        "typ": "m8.ai.ocr-receipt.v1",
-        "kid": derive_kid(public_key_from_seed(seed)),
-        "iss": "ai-gateway/12345678-1234-4234-8234-123456789012",
-        "execution_id": "12345678-1234-4234-8234-123456789abc",
-        "capability": "ocr",
-        "job_ref": "run-1",
-        "attempt": 1,
-        "azp": "media-service",
-        "profile_key": "ocr-default",
-        "input_sha256": hashlib.sha256(pdf).hexdigest(),
-        "ocr_options_hash": "c" * 64,
-        "execution_identity": "d" * 32,
-        "result_sha256": hashlib.sha256(ocr).hexdigest(),
-        "produced_at": 1,
-    }
+    # Amendment A2: the receipt stays with the broker; the merge takes D-47's
+    # two inputs and the receipt's four fields as params.
     merged = d.submit(
         {
             "in.document.partial.v1.json.gz": d.output(
                 parsed, "document.partial.v1.json.gz"
             ),
             "in.ocr.json": ocr,
-            "in.ocr-receipt.txt": sign_object(
-                receipt, domain=Domain.OCR_RECEIPT, seed=seed
-            ).encode(),
         },
         kind="merge",
-        inputs=("in.document.partial.v1.json.gz", "in.ocr-receipt.txt", "in.ocr.json"),
+        inputs=("in.document.partial.v1.json.gz", "in.ocr.json"),
         ordinal=3,
     )
     assert d.sup.turn()
-    assert d.status(merged)["status"] == "done"
-    assert json.loads(d.output(merged))["ocr_pages"] == [2]
+    record = d.status(merged)
+    assert record["status"] == "done"
+    assert record["params"] == {"ocr_execution": OCR_EXECUTION}
+    merge_result = json.loads(d.output(merged))
+    assert merge_result["status"] == "ok"
+    assert {key: merge_result[key] for key in EXPECTED_MERGE} == {
+        "parse_revision": parsed_result["parse_revision"],
+        "source_sha256": hashlib.sha256(pdf).hexdigest(),
+        "ocr_pages": [2],
+        "missing_pages": [],
+    }
+    final = json.loads(gzip.decompress(d.output(merged, "document.v1.json.gz")))
+    assert (final["partial"], final["ocr_execution"]) == (False, OCR_EXECUTION)
+    assert final["counts"]["ocr_pages"] == 1
     assert sorted(os.listdir(d.alpha / ".claims")) == sorted(
         [inspected, parsed, merged]
     )
@@ -196,7 +192,37 @@ def test_a_hanging_child_is_killed_at_its_lease(
     d = deploy(hostile("import time; time.sleep(600)"))
     invocation_id = d.submit({"in.txt": b"x"}, kind="inspect", lease_seconds=1)
     assert d.sup.turn()
-    assert d.status(invocation_id)["status"] == "killed"
+    record = d.status(invocation_id)
+    assert (record["status"], record["kill_reason"]) == ("killed", "lease")
+    d.contained()
+
+
+def test_a_spinning_child_is_killed_at_its_cpu_cap(
+    deploy: Callable[..., Deployment],
+) -> None:
+    # RLIMIT_CPU's soft limit sends SIGXCPU at the cap: killed, for "cpu".
+    d = deploy(hostile("while True:\n    pass"))
+    invocation_id = d.submit(
+        {"in.txt": b"x"}, kind="inspect", caps=dict(CAPS, cpu_seconds=1)
+    )
+    assert d.sup.turn()
+    record = d.status(invocation_id)
+    assert (record["status"], record["kill_reason"]) == ("killed", "cpu")
+    d.contained()
+
+
+def test_a_child_ignoring_sigxcpu_dies_at_the_hard_limit(
+    deploy: Callable[..., Deployment],
+) -> None:
+    # The hard limit, one second later, is SIGKILL: an ordinary failure.
+    code = "import signal\nsignal.signal(signal.SIGXCPU, signal.SIG_IGN)\nwhile True:\n    pass"
+    d = deploy(hostile(code))
+    invocation_id = d.submit(
+        {"in.txt": b"x"}, kind="inspect", caps=dict(CAPS, cpu_seconds=1)
+    )
+    assert d.sup.turn()
+    record = d.status(invocation_id)
+    assert record["status"] == "failed" and "kill_reason" not in record
     d.contained()
 
 
@@ -275,7 +301,8 @@ def test_ten_thousand_files_trip_the_watchdog(
     d = deploy(hostile(code))
     invocation_id = d.submit({"in.txt": b"x"}, kind="inspect")
     assert d.sup.turn()
-    assert d.status(invocation_id)["status"] == "killed"
+    record = d.status(invocation_id)
+    assert (record["status"], record["kill_reason"]) == ("killed", "output_files")
     d.contained()
 
 
@@ -437,7 +464,7 @@ def test_two_supervisors_claim_an_invocation_once(
                     signer=SIGNER,
                     runtime=RUNTIME,
                     me=ROOT,
-                    install_filter=seccomp.install(seccomp.export_bpf()),
+                    install_filter=seccomp.install(seccomp.load_program()),
                     work_root=str(d.work),
                     hooks=Hooks(log=lambda event: None),
                 )
@@ -461,7 +488,7 @@ def test_the_container_passes_the_start_up_assertions(
     startup.assert_capabilities()
     architecture = seccomp.native_architecture()
     startup.seccomp_self_test(
-        seccomp.install(seccomp.export_bpf(architecture)), architecture
+        seccomp.install(seccomp.load_program(architecture)), architecture
     )
     startup.lock_self_test(str(d.alpha / ".admission" / "lock"))
 
@@ -967,7 +994,8 @@ DISK_BROKERS = {
     "gamma": broker("gamma", uid=4444, gid=4444, parent_types=("gamma",)),
     "delta": broker("delta", uid=4545, gid=4545, parent_types=("delta",)),
 }
-PARSE_OUTPUTS = ("result.json", "document.v1.json.gz", "document.partial.v1.json.gz")
+# A done parse publishes exactly one envelope beside its result (A2).
+PARSE_OUTPUTS = ("result.json", "document.partial.v1.json.gz")
 WRITE_OUTPUTS = """
 import sys
 for name in sys.argv[2:]:

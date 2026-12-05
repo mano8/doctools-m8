@@ -18,17 +18,31 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - bounded manifest decoding;
   - serialized admission with quotas and capacity reservations;
   - a private execution tree with input custody;
-  - child runs under fresh attempt uids with rlimits and a libseccomp filter
-    pinned by per-architecture BPF goldens;
+  - child runs under fresh attempt uids with rlimits (`RLIMIT_CPU` soft at
+    the cap, hard one second later) and a pinned seccomp program per
+    architecture, shipped in the package, generated through libseccomp and
+    checked by SHA-256 at load;
   - an output watchdog;
   - kill-by-uid convergence and the System V IPC audit;
   - output validation and root-owned publication;
-  - signed C-03 status records and the sweep;
+  - signed C-03 status records, carrying the broker's `params` as received
+    and, for `killed`, a `kill_reason` (`lease`, `output_bytes`,
+    `output_files` or `cpu`), and the sweep;
   - start-up assertions for PID 1, the D-25 capability set, the mount
-    allowlist, volume isolation and the flock and seccomp self-tests.
+    allowlist, volume isolation and the flock and seccomp self-tests;
+  - an attempt-uid range lock: a supervisor holds
+    `.admission/uids-<base>-<count>` on every broker volume and refuses to
+    start while a live one holds an overlapping range.
 
-  The child implements `inspect`, `parse` (the final no-OCR envelope, plus
-  the partial one when pages need OCR) and the A2 `merge`.
+  The child implements `inspect`, `parse` and the A2 `merge`. `job.json`
+  carries closed, kind-specific `params`: `parse` takes `{object_id,
+  ocr_enabled}` and writes exactly one envelope (the partial one when OCR
+  is enabled and some page has no text layer, else the final no-OCR one).
+  `merge` takes the partial envelope and `ocr.json`, with the verified OCR
+  receipt's four fields as `{ocr_execution}`; the receipt stays outside
+  the sandbox.
+- `read_partial_envelope()` reads and verifies the unmerged partial envelope
+  of one run attempt, for the OCR merge.
 - `normalization_revision()` accepts the OCR receipt's `ocr_options_hash`
   as the OCR config.
 - A privileged test suite, a pinned-`ffprobe` suite and deployment scenarios
@@ -41,8 +55,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `execution_id`.
 - Parser limits are no longer part of a parser's `config`, so
   `parse_revision` can be computed before parsing.
-- The `sandbox` extra adds `pyseccomp==0.1.2` (hash-pinned in
-  `requirements/sandbox.txt` for images).
+- The `test` extra adds `pyseccomp==0.1.2` (hash-pinned in
+  `requirements/sandbox.txt` for the test image), which regenerates the
+  pinned seccomp programs (`python -m tests.seccomp_build`); the runtime
+  needs no seccomp binding.
 
 ## [0.1.0] - 2026-10-18
 

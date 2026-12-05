@@ -20,6 +20,9 @@ its first scan. None of them is skipped in production; tests inject the
   inheriting project ids;
 * :func:`lock_self_test` — a child holding ``LOCK_EX`` on the admission lock
   makes a ``LOCK_NB`` attempt fail (D-45);
+* :func:`hold_attempt_ids` — no live supervisor holds attempt uids that
+  overlap this one's on the volume; this one's range is then held for its
+  lifetime;
 * :func:`check_ffprobe` — when enabled, the pinned binary is a root-owned
   regular file without group/other write whose SHA-256 equals the pin;
 * :func:`seccomp_self_test` — the exported program installs in a child and
@@ -36,13 +39,16 @@ import fcntl
 import hashlib
 import itertools
 import os
+import re
 import select
 import stat
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Final
 
+from doctools_m8.sandbox.fsutil import O_DIR, list_dir
+from doctools_m8.sandbox.layout import LOCK, LOCK_MODE
 from doctools_m8.sandbox.settings import BrokerConfig, SandboxSettings
 
 __all__ = [
@@ -53,6 +59,7 @@ __all__ = [
     "assert_mounts",
     "assert_volumes",
     "check_ffprobe",
+    "hold_attempt_ids",
     "lock_self_test",
     "parse_mountinfo",
     "prepare_process",
@@ -294,6 +301,87 @@ def _assert_projects(
 
 
 # -- lock self-test ------------------------------------------------------------
+
+
+_UID_RANGE: Final = re.compile(r"^uids-([0-9]{1,10})-([0-9]{1,10})$")
+_HELD_FLAGS: Final = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+
+
+def _range_name(ids: range) -> str:
+    return f"uids-{ids.start}-{len(ids)}"
+
+
+def _overlapping(names: Iterable[str], ids: range) -> list[str]:
+    """The range files among ``names`` whose uids meet ``ids``."""
+    found = []
+    for name in names:
+        match = _UID_RANGE.match(name)
+        if match is not None:
+            base, count = int(match[1]), int(match[2])
+            if base < ids.stop and ids.start < base + count:
+                found.append(name)
+    return found
+
+
+def _refuse_live_overlaps(directory: int, where: str, ids: range) -> None:
+    """A held overlapping file refuses the start; a stale one is removed."""
+    mine = _range_name(ids)
+    for name in _overlapping(list_dir(directory), ids):
+        fd = os.open(name, _HELD_FLAGS, dir_fd=directory)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise StartupError(
+                    f"{where}/{name}: a running supervisor holds attempt uids "
+                    f"overlapping {ids.start}..{ids.stop - 1}"
+                ) from None
+            if name != mine:
+                os.unlink(name, dir_fd=directory)  # its holder has exited
+        finally:
+            os.close(fd)
+
+
+def _hold(directory: int, where: str, ids: range) -> int:
+    name = _range_name(ids)
+    fd = os.open(name, _HELD_FLAGS | os.O_CREAT, LOCK_MODE, dir_fd=directory)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # pragma: no cover - O_RDWR
+            raise StartupError(f"{where}/{name} is not a regular file")  # on a dir
+        os.fchmod(fd, LOCK_MODE)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def hold_attempt_ids(admission_path: str, ids: range) -> int:
+    """
+    Hold ``.admission/uids-<base>-<count>`` for this supervisor's lifetime.
+
+    Two supervisors running attempts under one uid would share its
+    ``RLIMIT_NPROC`` and every other per-uid kernel count across their PID
+    namespaces, where neither can see nor kill the other's processes. Under
+    the volume's admission lock, so starting supervisors take turns, every
+    range file overlapping ``ids`` is probed with ``LOCK_NB``: a held one
+    refuses the start, a stale one is removed. Then this supervisor's own
+    file is created or reopened and locked. The descriptor returned keeps the
+    lock until it is closed or the process exits. Every sandbox service of a
+    deployment mounts every broker volume (media D-25), so each pair of them
+    meets on one.
+    """
+    directory = os.open(admission_path, O_DIR)
+    try:
+        lock = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _refuse_live_overlaps(directory, admission_path, ids)
+            return _hold(directory, admission_path, ids)
+        finally:
+            os.close(lock)
+    finally:
+        os.close(directory)
 
 
 def lock_self_test(lock_path: str, timeout: float = 30.0) -> None:

@@ -29,6 +29,7 @@ from doctools_m8.artifact import (
     ReaderLimits,
     read_chunks,
     read_envelope,
+    read_partial_envelope,
     write_chunks,
     write_envelope,
 )
@@ -42,7 +43,7 @@ NORMALIZATION = "2" * 32
 CHUNK_REVISION = "3" * 32
 
 
-def _document(pages: int = 2, blocks: int = 2) -> ParsedDocument:
+def _document(pages: int = 2, blocks: int = 2, *, ocr: bool = True) -> ParsedDocument:
     return ParsedDocument(
         media_type="application/pdf",
         metadata={"title": "Report", "lang": "it"},
@@ -51,7 +52,7 @@ def _document(pages: int = 2, blocks: int = 2) -> ParsedDocument:
                 page_number=p,
                 width=612.0,
                 height=792.5,
-                ocr=p == pages,
+                ocr=ocr and p == pages,
                 blocks=tuple(
                     Block(
                         block_id=f"p{p}-b{b}",
@@ -408,6 +409,73 @@ def test_the_wall_clock_bound_stops_a_stalled_read() -> None:
 def test_the_number_length_ceiling_stays_parseable() -> None:
     with pytest.raises(ValidationError):
         ReaderLimits(max_number_length=4001)
+
+
+# -- the unmerged partial envelope (the OCR merge's input, A2) -------------------------
+
+UNMERGED: dict[str, object] = {
+    "partial": True,
+    "normalization_revision": None,
+    "ocr_execution": None,
+}
+
+
+def _read_partial(
+    data: bytes, *, run_id: str = "run-1", attempt: int = 1, sha256: str | None = None
+) -> artifact.Envelope:
+    return read_partial_envelope(
+        io.BytesIO(data),
+        expected_size=len(data),
+        expected_sha256=hashlib.sha256(data).hexdigest() if sha256 is None else sha256,
+        limits=ReaderLimits(),
+        run_id=run_id,
+        attempt=attempt,
+    )
+
+
+def _partial_failure(
+    data: bytes, *, run_id: str = "run-1", attempt: int = 1, sha256: str | None = None
+) -> ArtifactReadError:
+    with pytest.raises(ArtifactReadError) as caught:
+        _read_partial(data, run_id=run_id, attempt=attempt, sha256=sha256)
+    return caught.value
+
+
+def test_an_unmerged_partial_is_read_without_the_database_identity() -> None:
+    header = _header(object_id="obj-other", parse_revision="9" * 32, **UNMERGED)
+    envelope = _read_partial(_write(_document(ocr=False), header))
+    assert envelope.partial
+    assert (envelope.object_id, envelope.parse_revision) == ("obj-other", "9" * 32)
+    assert envelope.counts.ocr_pages == 0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "ocr"),
+    [
+        ({"partial": False}, False),
+        ({"ocr_execution": _header().ocr_execution}, False),
+        ({"normalization_revision": NORMALIZATION}, False),
+        ({}, True),
+    ],
+    ids=["final", "merged", "normalized", "with-an-ocr-page"],
+)
+def test_only_an_unmerged_partial_is_accepted(
+    overrides: dict[str, object], ocr: bool
+) -> None:
+    data = _write(_document(ocr=ocr), _header(**{**UNMERGED, **overrides}))
+    assert _partial_failure(data).code == "schema_invalid"
+
+
+@pytest.mark.parametrize(("run_id", "attempt"), [("run-2", 1), ("run-1", 2)])
+def test_a_partial_of_another_run_attempt_is_refused(run_id: str, attempt: int) -> None:
+    data = _write(_document(ocr=False), _header(**UNMERGED))
+    error = _partial_failure(data, run_id=run_id, attempt=attempt)
+    assert error.code == "identity_mismatch"
+
+
+def test_the_partial_reader_keeps_every_envelope_check() -> None:
+    data = _write(_document(ocr=False), _header(**UNMERGED))
+    assert _partial_failure(data, sha256="0" * 64).code == "sha256_mismatch"
 
 
 # -- chunks.v1.jsonl.gz ---------------------------------------------------------------

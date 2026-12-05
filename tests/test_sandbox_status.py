@@ -18,10 +18,11 @@ from ai_sdk_m8.signed import (
 )
 from pydantic import BaseModel, ConfigDict
 
+from doctools_m8.artifact import OcrExecution
 from doctools_m8.sandbox.custody import FileDigest
 from doctools_m8.sandbox.fsutil import O_DIR
 from doctools_m8.sandbox.launch import Streams
-from doctools_m8.sandbox.manifest import EnvelopeParams, ParentRef
+from doctools_m8.sandbox.manifest import MergeParams, ParentRef, ParseParams
 from doctools_m8.sandbox.settings import Caps
 from doctools_m8.sandbox.status import (
     Runtime,
@@ -55,7 +56,7 @@ def record(signer: Signer, **changes: object) -> StatusRecord:
         "ordinal": 2,
         "kind": "parse",
         "caps": Caps(**SMALL_CAPS),
-        "envelope": EnvelopeParams(object_id="obj-1"),
+        "params": ParseParams(object_id="obj-1", ocr_enabled=True),
         "inputs": (FileDigest(name="in.pdf", size_bytes=3, sha256="d" * 64),),
         "outputs": (FileDigest(name="result.json", size_bytes=2, sha256="e" * 64),),
         "streams": Streams(stdout_bytes=0, stderr_bytes=5, truncated=False),
@@ -86,7 +87,7 @@ def test_a_status_verifies_with_the_printed_key(signer: Signer) -> None:
     signed = signer.sign(record(signer))
     payload = verify(signed, signer).model_dump()
     assert payload["typ"] == "m8.doctools.sandbox-attestation.v1"
-    assert payload["envelope"] == {"object_id": "obj-1"}
+    assert payload["params"] == {"object_id": "obj-1", "ocr_enabled": True}
     assert payload["runtime"]["declared_image_ref"].startswith("registry/")
     decoded = StatusRecord.model_validate_json(json.dumps(signed["record"]))
     assert decoded == record(signer)
@@ -100,7 +101,7 @@ def test_absent_fields_are_omitted_never_null(signer: Signer) -> None:
         ordinal=None,
         kind=None,
         caps=None,
-        envelope=None,
+        params=None,
         inputs=(),
         outputs=(),
         streams=None,
@@ -114,12 +115,33 @@ def test_absent_fields_are_omitted_never_null(signer: Signer) -> None:
         "ordinal",
         "kind",
         "caps",
-        "envelope",
+        "params",
+        "kill_reason",
         "streams",
         "produced_at",
     ):
         assert name not in body
     assert "declared_image_ref" not in body["runtime"]  # type: ignore[operator]
+
+
+def test_a_merge_record_round_trips_its_params(signer: Signer) -> None:
+    execution = OcrExecution(
+        profile_key="ocr-default",
+        execution_identity="d" * 32,
+        ocr_options_hash="c" * 64,
+        execution_id="12345678-1234-4234-8234-123456789abc",
+    )
+    merged = record(signer, kind="merge", params=MergeParams(ocr_execution=execution))
+    signed = signer.sign(merged)
+    decoded = StatusRecord.model_validate_json(json.dumps(signed["record"]))
+    assert decoded == merged and isinstance(decoded.params, MergeParams)
+
+
+def test_a_killed_record_says_why(signer: Signer) -> None:
+    killed = record(signer, status="killed", outputs=(), kill_reason="cpu")
+    body = signer.sign(killed)["record"]
+    assert isinstance(body, dict) and body["kill_reason"] == "cpu"
+    assert verify(signer.sign(killed), signer).model_dump()["kill_reason"] == "cpu"
 
 
 @pytest.mark.parametrize(
