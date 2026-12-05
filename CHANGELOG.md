@@ -43,6 +43,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `merge` takes the partial envelope and `ocr.json`, with the verified OCR
   receipt's four fields as `{ocr_execution}`; the receipt stays outside
   the sandbox.
+- `doctools_m8.provenance` (extra `provenance`): `verify_attestation`,
+  `read_parse_plan` and `verify_document_chain`, the verifier of the
+  sandbox-attestation and gateway-receipt chain of one document-run attempt
+  (the D-47 stage graph, amendment A2's `params` links), with typed
+  `ProvenanceError` reasons.
 - `read_partial_envelope()` reads and verifies the unmerged partial envelope
   of one run attempt, for the OCR merge.
 - `normalization_revision()` accepts the OCR receipt's `ocr_options_hash`
@@ -57,6 +62,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `execution_id`.
 - Parser limits are no longer part of a parser's `config`, so
   `parse_revision` can be computed before parsing.
+- The `sandbox` and `provenance` extras require
+  `ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0`.
 - The `test` extra adds `pyseccomp==0.1.2` (hash-pinned in
   `requirements/sandbox.txt` for the test image), which regenerates the
   pinned seccomp programs (`python -m tests.seccomp_build`); the runtime
