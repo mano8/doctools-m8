@@ -28,7 +28,8 @@ its first scan. None of them is skipped in production; tests inject the
 * :func:`seccomp_self_test` — the exported program installs in a child and
   denies ``shmget``;
 * :func:`prepare_process` — PID 1, ``PR_SET_CHILD_SUBREAPER``,
-  ``PR_SET_DUMPABLE=0``, ``umask 077``.
+  ``PR_SET_DUMPABLE=0``, ``umask 077``, and a hard ``RLIMIT_CORE`` that lets
+  every child be held at :data:`~launch.CHILD_CORE_LIMIT`.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ import hashlib
 import itertools
 import os
 import re
+import resource
 import select
 import stat
 import struct
@@ -48,6 +50,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from doctools_m8.sandbox.fsutil import O_DIR, list_dir
+from doctools_m8.sandbox.launch import CHILD_CORE_LIMIT
 from doctools_m8.sandbox.layout import LOCK, LOCK_MODE
 from doctools_m8.sandbox.settings import BrokerConfig, SandboxSettings
 
@@ -464,9 +467,15 @@ def seccomp_self_test(install: Callable[[], None], architecture: str) -> None:
 
 
 def prepare_process(*, require_pid1: bool = True) -> None:
-    """PID 1, subreaper, not dumpable, ``umask 077``."""
+    """PID 1, subreaper, not dumpable, ``umask 077``, children held at core 1."""
     if require_pid1 and os.getpid() != 1:
         raise StartupError("the supervisor must run as PID 1 (no init:)")
+    _, core_hard = resource.getrlimit(resource.RLIMIT_CORE)
+    if core_hard != resource.RLIM_INFINITY and core_hard < CHILD_CORE_LIMIT:
+        raise StartupError(
+            f"RLIMIT_CORE's hard limit is {core_hard}: no child could be held at "
+            f"{CHILD_CORE_LIMIT}, the limit that stops a piped core dump"
+        )
     libc = ctypes.CDLL(None, use_errno=True)
     for option, value in ((_PR_SET_CHILD_SUBREAPER, 1), (_PR_SET_DUMPABLE, 0)):
         if libc.prctl(option, value, 0, 0, 0) != 0:

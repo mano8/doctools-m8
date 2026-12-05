@@ -113,6 +113,23 @@ if [ "$code" != "0" ]; then
 fi
 echo "start-up smoke: started, stopped cleanly"
 
+# A zero hard RLIMIT_CORE would leave every child at 0, where a piped
+# core_pattern handler on the host still receives its memory: refused.
+refused="$(docker run --rm "${D25[@]}" --ulimit core=0:0 \
+  --tmpfs /dev/mqueue:rw,nosuid,nodev,noexec,mode=755 \
+  -v "$volume:/work/alpha" \
+  -v "$keys/seed:/run/secrets/sandbox_attestation_key:ro" \
+  -e SANDBOX_BROKERS="$brokers" \
+  -e SANDBOX_BUILD_MANIFEST_FILE=/src/pyproject.toml \
+  -e SANDBOX_VOLUME_RESERVE_BYTES=0 -e SANDBOX_VOLUME_RESERVE_INODES=0 \
+  "$IMAGE" python -m doctools_m8.sandbox 2>&1 || true)"
+if ! grep -q "RLIMIT_CORE's hard limit is 0" <<<"$refused"; then
+  echo "$refused"
+  echo "a zero hard RLIMIT_CORE was not refused" >&2
+  exit 1
+fi
+echo "start-up smoke: a zero hard RLIMIT_CORE refused"
+
 echo "== deployment scenarios"
 # Several supervisors as PID 1 of their own containers on one volume:
 # death mid-job and restart, and replicas racing with one killed.

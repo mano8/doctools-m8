@@ -197,6 +197,26 @@ def test_a_hanging_child_is_killed_at_its_lease(
     d.contained()
 
 
+LIMITS = """
+import json, resource
+limits = [resource.getrlimit(resource.RLIMIT_CORE), resource.getrlimit(resource.RLIMIT_CPU)]
+open("result.json", "w").write(json.dumps(limits))
+"""
+
+
+def test_the_child_runs_at_core_one_and_the_cpu_pair(
+    deploy: Callable[..., Deployment],
+) -> None:
+    # Core 1, never 0: the host's piped core_pattern handler gets nothing.
+    d = deploy(hostile(LIMITS))
+    invocation_id = d.submit({"in.txt": b"x"}, kind="inspect")
+    assert d.sup.turn()
+    assert d.status(invocation_id)["status"] == "done"
+    seconds = CAPS["cpu_seconds"]
+    assert json.loads(d.output(invocation_id)) == [[1, 1], [seconds, seconds + 1]]
+    d.contained()
+
+
 def test_a_spinning_child_is_killed_at_its_cpu_cap(
     deploy: Callable[..., Deployment],
 ) -> None:

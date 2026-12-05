@@ -8,6 +8,7 @@ real kill-by-uid convergence under attempt uids.
 
 from __future__ import annotations
 
+import json
 import os
 import resource
 import signal
@@ -21,6 +22,7 @@ import pytest
 from doctools_m8.sandbox import launch
 from doctools_m8.sandbox.fsutil import O_DIR
 from doctools_m8.sandbox.launch import (
+    CHILD_CORE_LIMIT,
     ChildSpec,
     LaunchError,
     cpu_limits,
@@ -157,6 +159,26 @@ def test_death_by_sigxfsz_is_an_output_breach(tmp_path: Path, out_fd: int) -> No
 
 
 BUSY = "while True:\n    pass\n"
+
+
+def test_the_child_runs_at_core_one_and_the_cpu_pair(
+    tmp_path: Path, out_fd: int
+) -> None:
+    # Core 1, never 0: a piped core_pattern handler would get the dump at 0.
+    _, core_hard = resource.getrlimit(resource.RLIMIT_CORE)
+    if core_hard == 0:
+        pytest.skip("this runner's hard RLIMIT_CORE is 0")
+    code = (
+        "import json, resource\n"
+        "limits = [resource.getrlimit(resource.RLIMIT_CORE),\n"
+        "          resource.getrlimit(resource.RLIMIT_CPU)]\n"
+        "open('result.json', 'w').write(json.dumps(limits))\n"
+    )
+    assert run(spec(out_fd, code, cpu_seconds=7)).returncode == 0
+    core, cpu = json.loads((tmp_path / "out" / "result.json").read_text())
+    _, cpu_hard = resource.getrlimit(resource.RLIMIT_CPU)
+    assert core == [CHILD_CORE_LIMIT, CHILD_CORE_LIMIT] == [1, 1]
+    assert cpu == list(cpu_limits(7, cpu_hard))
 
 
 def test_the_cpu_cap_ends_the_child_with_sigxcpu(out_fd: int) -> None:

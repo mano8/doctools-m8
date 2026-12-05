@@ -6,7 +6,7 @@ own session, cwd ``out/`` (entered through the supervisor's descriptor
 before the uid change), ``close_fds``, a sanitized environment, stdin
 ``/dev/null`` and stdout/stderr on supervisor-owned pipes. Between ``fork``
 and ``exec`` it lowers its rlimits (``AS``, ``CPU``, ``FSIZE`` =
-``max_output_bytes``, ``NOFILE``, ``NPROC``, ``CORE = 0``), sets
+``max_output_bytes``, ``NOFILE``, ``NPROC``, ``CORE = 1``), sets
 ``NO_NEW_PRIVS`` and installs the pinned seccomp program.
 
 The supervisor then drains both streams (counted up to ``max_stream_bytes``
@@ -42,6 +42,7 @@ from doctools_m8.sandbox.settings import Caps
 
 __all__ = [
     "CHILD_ENV",
+    "CHILD_CORE_LIMIT",
     "CHILD_NOFILE",
     "ChildRun",
     "ChildSpec",
@@ -55,6 +56,15 @@ __all__ = [
 
 CHILD_NOFILE: Final = 256
 """``RLIMIT_NOFILE`` of every child: enough for the interpreter and a parser."""
+
+CHILD_CORE_LIMIT: Final = 1
+"""
+``RLIMIT_CORE`` of every child: exactly 1, never 0. Its memory holds the
+document it was given, and ``SIGXCPU``, ``SIGXFSZ`` or a parser crash would
+dump it. At 0 the kernel still hands the dump to a piped ``core_pattern``
+handler on the host (``systemd-coredump`` keeps it); at exactly 1 it abandons
+a piped dump, and one byte is below any file dump's minimum.
+"""
 
 CHILD_ENV: Final = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -163,7 +173,7 @@ def _limits(caps: Caps) -> tuple[tuple[int, int, int], ...]:
             (resource.RLIMIT_FSIZE, caps.max_output_bytes),
             (resource.RLIMIT_NOFILE, CHILD_NOFILE),
             (resource.RLIMIT_NPROC, caps.nproc),
-            (resource.RLIMIT_CORE, 0),
+            (resource.RLIMIT_CORE, CHILD_CORE_LIMIT),
         )
     ]
     _, cpu_hard = resource.getrlimit(resource.RLIMIT_CPU)

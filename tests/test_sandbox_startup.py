@@ -409,6 +409,28 @@ def test_a_supervisor_that_is_not_pid1_refuses(monkeypatch: pytest.MonkeyPatch) 
         prepare_process()
 
 
+def test_a_zero_hard_core_limit_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A child could then not be held at 1, and a piped dump would leave.
+    libc = FakeLibc()
+    monkeypatch.setattr(startup.ctypes, "CDLL", lambda *a, **k: libc)
+    monkeypatch.setattr(startup.resource, "getrlimit", lambda which: (0, 0))
+    with pytest.raises(StartupError, match="RLIMIT_CORE's hard limit is 0"):
+        prepare_process(require_pid1=False)
+    assert libc.calls == []  # refused before the process was changed
+
+
+@pytest.mark.parametrize("limits", [(0, 1), (0, 5), (-1, -1)])
+def test_a_hard_core_limit_of_one_or_more_passes(
+    monkeypatch: pytest.MonkeyPatch, limits: tuple[int, int]
+) -> None:
+    libc = FakeLibc()
+    monkeypatch.setattr(startup.ctypes, "CDLL", lambda *a, **k: libc)
+    monkeypatch.setattr(startup.resource, "getrlimit", lambda which: limits)
+    monkeypatch.setattr(startup.os, "umask", lambda mask: 0o022)
+    prepare_process(require_pid1=False)
+    assert [call[:2] for call in libc.calls] == [(36, 1), (4, 0)]
+
+
 def test_a_failing_prctl_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(startup.ctypes, "CDLL", lambda *a, **k: FakeLibc(-1))
     with pytest.raises(StartupError, match="prctl"):

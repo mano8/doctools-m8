@@ -78,7 +78,10 @@ It refuses to start unless it runs as PID 1 with exactly the capabilities
 `CHOWN`, `DAC_READ_SEARCH`, `SETUID`, `SETGID` and `KILL`, and the mount table
 is the allowlist: a read-only root, no `/dev/shm`, `/dev/mqueue` masked, and
 each broker volume a writable ext4 or xfs mount at `/work/<broker>`, isolated
-from the others. Flock must exclude and the seccomp program must deny. On
+from the others. Flock must exclude and the seccomp program must deny. The
+hard core-file size limit (`ulimit -Hc`) must be at least 1: every child runs
+at exactly 1, where the kernel abandons a core dump piped to the host's
+handler (at 0 the handler still receives the child's memory). On
 every broker volume the supervisor holds its attempt-uid range
 (`WORKER_SANDBOX_UID_BASE`/`WORKER_SANDBOX_UID_COUNT`) for its lifetime, and
 it refuses to start while another live supervisor holds an overlapping one.

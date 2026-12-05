@@ -19,9 +19,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - serialized admission with quotas and capacity reservations;
   - a private execution tree with input custody;
   - child runs under fresh attempt uids with rlimits (`RLIMIT_CPU` soft at
-    the cap, hard one second later) and a pinned seccomp program per
-    architecture, shipped in the package, generated through libseccomp and
-    checked by SHA-256 at load;
+    the cap, hard one second later; `RLIMIT_CORE` at 1, the value at which
+    the kernel abandons a core dump piped to the host's handler) and a
+    pinned seccomp program per architecture, shipped in the package,
+    generated through libseccomp and checked by SHA-256 at load;
   - an output watchdog;
   - kill-by-uid convergence and the System V IPC audit;
   - output validation and root-owned publication;
@@ -29,7 +30,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     and, for `killed`, a `kill_reason` (`lease`, `output_bytes`,
     `output_files` or `cpu`), and the sweep;
   - start-up assertions for PID 1, the D-25 capability set, the mount
-    allowlist, volume isolation and the flock and seccomp self-tests;
+    allowlist, volume isolation, a hard `RLIMIT_CORE` of at least 1 and the
+    flock and seccomp self-tests;
   - an attempt-uid range lock: a supervisor holds
     `.admission/uids-<base>-<count>` on every broker volume and refuses to
     start while a live one holds an overlapping range.
