@@ -107,9 +107,10 @@ def normalization_revision(
     With OCR: ``h(parse_revision, ocr_profile_key, ocr_execution_identity,
     ocr_config, document_sha256)``; without: ``h(parse_revision, "no-ocr",
     document_sha256)``. The three OCR arguments are given together or not at
-    all. Under amendment A2 the sandbox ``merge`` passes the gateway
-    receipt's ``ocr_options_hash`` string as ``ocr_config``: it is the only
-    signed commitment to the OCR options the sandbox receives.
+    all. Under amendment A2 (as revised) the sandbox ``merge`` passes
+    ``params.ocr_execution.ocr_options_hash`` as ``ocr_config``. The gateway
+    receipt signs that hash; the sandbox never sees the receipt, and ``T42a``
+    compares ``params`` with the verified receipt.
     """
     ocr = (ocr_profile_key, ocr_execution, ocr_config)
     if all(part is None for part in ocr):
