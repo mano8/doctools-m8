@@ -47,7 +47,9 @@ def test_release_publish_job_uses_oidc_and_environment() -> None:
     jobs = _load(PIPY)["jobs"]
     assert jobs["pypi-publish"]["permissions"]["id-token"] == "write"
     assert jobs["pypi-publish"]["environment"]["name"] == "pypi"
-    assert "id-token" not in jobs["release-build"].get("permissions", {})
+    for name, job in jobs.items():
+        if name != "pypi-publish":
+            assert "id-token" not in job.get("permissions", {}), name
 
 
 def test_release_workflow_triggers_on_published_release_only() -> None:
@@ -57,12 +59,51 @@ def test_release_workflow_triggers_on_published_release_only() -> None:
     assert triggers == {"release": {"types": ["published"]}}
 
 
+def _sbom_steps() -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = _load(PIPY)["jobs"]["sbom"]["steps"]
+    return steps
+
+
 def test_release_workflow_attaches_spdx_sbom() -> None:
-    """An SPDX JSON SBOM is attached to the release."""
-    text = PIPY.read_text(encoding="utf-8")
-    assert "anchore/sbom-action" in text
-    assert "format: spdx-json" in text
-    assert "upload-release-assets: true" in text
+    """An SPDX JSON SBOM of the built wheel is checked, then attached."""
+    steps = _sbom_steps()
+    action = [s for s in steps if s.get("uses", "").startswith("anchore/sbom-action@")]
+    assert len(action) == 1
+    assert action[0]["with"]["format"] == "spdx-json"
+    names = [s.get("name", "") for s in steps]
+    check = names.index("Check the SBOM declares this release under Apache-2.0")
+    attach = names.index("Attach the SBOM to the release")
+    assert steps.index(action[0]) < check < attach
+    assert "gh release upload" in steps[attach]["run"]
+
+
+def test_release_sbom_scans_the_wheel_not_the_checkout() -> None:
+    """The SBOM scans the installed wheel, so it declares the package licence.
+
+    A checkout scan catalogs only the workflow files' actions (the v0.1.0
+    SBOM) and never declares ``doctools-m8`` or its Apache-2.0 licence.
+    """
+    steps = _sbom_steps()
+    assert not any(s.get("uses", "").startswith("actions/checkout@") for s in steps)
+    install = next(s["run"] for s in steps if "--target sbom-root" in s.get("run", ""))
+    assert "dist/*.whl" in install
+    assert "[pdf,sandbox,provenance]" in install
+    action = next(
+        s for s in steps if s.get("uses", "").startswith("anchore/sbom-action@")
+    )
+    assert action["with"]["path"] == "sbom-root"
+    assert action["with"]["upload-release-assets"] is False
+    check = next(
+        s["run"] for s in steps if s.get("name", "").startswith("Check the SBOM")
+    )
+    assert '"Apache-2.0"' in check
+    assert '"doctools-m8"' in check
+
+
+def test_pypi_publish_waits_for_the_checked_sbom() -> None:
+    """PyPI publishes only after the SBOM is checked and attached."""
+    needs = _load(PIPY)["jobs"]["pypi-publish"]["needs"]
+    assert set(needs) == {"release-build", "sbom"}
 
 
 def test_markdownlint_keeps_md024_siblings_only() -> None:
