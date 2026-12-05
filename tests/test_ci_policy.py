@@ -1,11 +1,13 @@
 """CI, release-workflow, licensing and static template policy checks."""
 
+import hashlib
 import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,25 +87,46 @@ def test_pyproject_declares_spdx_apache_license() -> None:
     assert "License ::" not in text
 
 
-def test_built_wheel_carries_apache_license_metadata(tmp_path: Path) -> None:
-    """The built wheel's METADATA names the SPDX license and license file."""
+@pytest.fixture(scope="module")
+def unpacked_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The package's wheel, built once and unpacked."""
+    out = tmp_path_factory.mktemp("wheel")
     subprocess.run(
-        [sys.executable, "-m", "build", "--wheel", "--outdir", str(tmp_path)],
+        [sys.executable, "-m", "build", "--wheel", "--outdir", str(out)],
         cwd=ROOT,
         check=True,
     )
-    wheel = next(tmp_path.glob("*.whl"))
-    result = subprocess.run(
-        [sys.executable, "-m", "zipfile", "-e", str(wheel), str(tmp_path / "unpacked")],
+    wheel = next(out.glob("*.whl"))
+    subprocess.run(
+        [sys.executable, "-m", "zipfile", "-e", str(wheel), str(out / "unpacked")],
         check=True,
     )
-    del result
-    metadata_dir = next((tmp_path / "unpacked").glob("*.dist-info"))
+    return out / "unpacked"
+
+
+def test_built_wheel_carries_apache_license_metadata(unpacked_wheel: Path) -> None:
+    """The built wheel's METADATA names the SPDX license and license file."""
+    metadata_dir = next(unpacked_wheel.glob("*.dist-info"))
     metadata = (metadata_dir / "METADATA").read_text(encoding="utf-8")
     assert "License-Expression: Apache-2.0" in metadata
     assert "License-File: LICENSE" in metadata
     assert "MIT" not in metadata
     assert (metadata_dir / "licenses" / "LICENSE").exists()
+
+
+def test_built_wheel_ships_the_pinned_seccomp_programs(unpacked_wheel: Path) -> None:
+    """The supervisor loads its filter from package data: every pin ships."""
+    from doctools_m8.sandbox.seccomp import PROGRAM_SHA256
+
+    filters = unpacked_wheel / "doctools_m8" / "sandbox" / "filters"
+    shipped = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in filters.iterdir()
+    }
+    assert shipped == {
+        f"seccomp-{architecture}.bpf": digest
+        for architecture, digest in PROGRAM_SHA256.items()
+    }
 
 
 def test_no_notice_file_present() -> None:

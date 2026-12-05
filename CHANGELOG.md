@@ -4,10 +4,82 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `doctools_m8.pdf` (extra `pdf`): `inspect()` (text layer and ink per page,
+  bounded rendering), `PdfiumParser` and `split_blocks`; the input is opened
+  by descriptor and must be a regular file. `doctools_m8.text`:
+  `PlainTextParser` and `decode_text`.
+- `doctools_m8.sandbox` (extra `sandbox`): the C-19 parser sandbox
+  supervisor (`python -m doctools_m8.sandbox`, `keygen`). It covers:
+  - per-broker volume layout;
+  - bounded manifest decoding;
+  - serialized admission with quotas and capacity reservations;
+  - a private execution tree with input custody;
+  - child runs under fresh attempt uids with rlimits (`RLIMIT_CPU` soft at
+    the cap, hard one second later; `RLIMIT_CORE` at 1, the value at which
+    the kernel abandons a core dump piped to the host's handler) and a
+    pinned seccomp program per architecture, shipped in the package,
+    generated through libseccomp and checked by SHA-256 at load;
+  - an output watchdog;
+  - kill-by-uid convergence and the System V IPC audit;
+  - output validation and root-owned publication;
+  - signed C-03 status records, carrying the broker's `params` as received
+    and, for `killed`, a `kill_reason` (`lease`, `output_bytes`,
+    `output_files` or `cpu`), and the sweep;
+  - start-up assertions for PID 1, the D-25 capability set, the mount
+    allowlist, volume isolation, a hard `RLIMIT_CORE` of at least 1 and the
+    flock and seccomp self-tests;
+  - an attempt-uid range lock: a supervisor holds
+    `.admission/uids-<base>-<count>` on every broker volume and refuses to
+    start while a live one holds an overlapping range.
+
+  The child implements `inspect`, `parse` and the A2 `merge`. `job.json`
+  carries closed, kind-specific `params`: `parse` takes `{object_id,
+  ocr_enabled}` and writes exactly one envelope (the partial one when OCR
+  is enabled and some page has no text layer, else the final no-OCR one).
+  `merge` takes the partial envelope and `ocr.json`, with the verified OCR
+  receipt's four fields as `{ocr_execution}`; the receipt stays outside
+  the sandbox.
+- `read_partial_envelope()` reads and verifies the unmerged partial envelope
+  of one run attempt, for the OCR merge.
+- `normalization_revision()` accepts the OCR receipt's `ocr_options_hash`
+  as the OCR config.
+- A privileged test suite, a pinned-`ffprobe` suite and deployment scenarios
+  (`tests/docker/run-privileged.sh`), and their CI job on x86_64 and arm64.
+
+### Changed
+
+- **Breaking (A2):** `OcrExecution` carries exactly the gateway OCR
+  receipt's signed `profile_key`, `execution_identity`, `ocr_options_hash`
+  and `execution_id`.
+- Parser limits are no longer part of a parser's `config`, so
+  `parse_revision` can be computed before parsing.
+- The `test` extra adds `pyseccomp==0.1.2` (hash-pinned in
+  `requirements/sandbox.txt` for the test image), which regenerates the
+  pinned seccomp programs (`python -m tests.seccomp_build`); the runtime
+  needs no seccomp binding.
+
 ## [0.1.0] - 2026-10-18
 
 ### Added
 
+- Core models and protocols: `ParsedDocument`, `Page`, `Block`, `Chunk`,
+  `ExtractionResult` with per-field `Provenance`; `DocumentParser`,
+  `Chunker`, `OcrProvider`, `EmbeddingProvider`, `RerankProvider` and
+  `MetadataExtractor`.
+- `doctools_m8.revisions`: JCS-canonical SHA-256 revision identities
+  (`parse_revision`, `document_sha256`, `ocr_execution_identity`,
+  `normalization_revision`, `chunk_revision`, `embedding_space_id`,
+  `index_revision`) and the pinned OCR execution identity.
+- `doctools_m8.artifact`: the deterministic `document.v1.json.gz` envelope
+  and `chunks.v1.jsonl.gz` writers, and their bounded readers — size and
+  SHA-256 verified while streaming, one gzip member only, bounded inflate
+  steps, a pure-Python incremental JSON decoder whose depth, string, number,
+  member, item, key, text, page, block and chunk limits trip before
+  allocation, a wall-clock bound, and count and identity checks.
 - Repository scaffold: hatchling packaging, empty `doctools_m8` package with
   `__version__`, ruff / mypy strict / bandit / pip-audit / pytest (100%
   coverage) CI, PyPI Trusted Publishing release workflow with an SPDX SBOM
