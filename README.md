@@ -6,8 +6,8 @@ incremental reader, the PDF and plain-text parsers, the parser sandbox
 supervisor (invocations, private execution tree, attestation) and the
 provenance verifier for the sandbox-attestation and gateway-receipt chain.
 
-> Status: pre-release. The pure-Python core, the PDF and plain-text parsers
-> and the sandbox supervisor are in place; the provenance verifier lands next.
+> Status: pre-release. The pure-Python core, the PDF and plain-text parsers,
+> the sandbox supervisor and the provenance verifier are in place.
 
 ## Core modules
 
@@ -90,6 +90,38 @@ The configuration is read from the environment
 `SANDBOX_FFPROBE_PATH`/`SANDBOX_FFPROBE_SHA256`,
 `SANDBOX_BUILD_MANIFEST_FILE`, …; see `doctools_m8.sandbox.settings`). The
 deploying service owns the brokers, their uids and the container.
+
+## Provenance verifier
+
+`doctools_m8.provenance` (extra `provenance`) verifies what the sandbox and
+the AI gateway signed. It needs no seed, reads no file and never compares a
+time; signatures go through `ai_sdk_m8.signed`.
+
+- `verify_attestation(record, *, public_keys, expected_parent)` verifies one
+  status record (its bytes or `{record, kid, sig}`) under the
+  `m8.doctools.sandbox-attestation.v1` domain, requires the expected parent
+  and `done`, and returns an `Attestation`.
+- `read_parse_plan(parse, result)` checks a `parse`'s `result.json` bytes
+  against their attested digest, decodes them within fixed limits and
+  returns the OCR plan, from which the caller recomputes `ocr_options_hash`
+  (`OcrOptions.pages` = each planned page minus one).
+- `verify_document_chain(attestations, receipts, *, expected, parse_result,
+  sandbox_keys, gateway_receipt_keys)` enforces the stage graph of one
+  document-run attempt. That is at most one `inspect` and exactly one `parse`
+  of the source with the run's `object_id` and `ocr_enabled`. When that
+  `parse` published the partial envelope, it also takes one gateway receipt
+  (`m8.ai.ocr-receipt.v1`) for this run, source, issuer, profile and options
+  hash, and one `merge` that links the partial envelope's digest, the
+  receipt's `result_sha256` and its four `ocr_execution` fields. Only `done`
+  records are linked; every record must name the expected parent; invocation
+  ids and ordinals are distinct and ordinals increase along the graph.
+  `expected` is a `ChainExpectations`. The returned `VerifiedChain` carries
+  the final attested output, the chain identity (invocation ids, `kid`s,
+  the receipt's `execution_id`), the receipt's `ocr_execution` and each
+  stage's `runtime`.
+
+Every refusal is a `ProvenanceError` whose `reason` is one of a closed set
+(`REASONS`).
 
 ## Install
 
