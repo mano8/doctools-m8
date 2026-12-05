@@ -107,8 +107,11 @@ tests/docker/run-privileged.sh
 The unprivileged suite runs the sandbox against the runner's own uid. The
 privileged suite runs it in the test image with attempt uids, kill-by-uid
 convergence, hostile children and hostile brokers, two broker volumes and
-the seccomp BPF goldens. The runner then starts the real entry point as
-PID 1, and runs the deployment scenarios: supervisors as PID 1 of their own
+the seccomp BPF goldens; it measures peak disk use on tmpfs, on the Docker
+data root and, when `DOCTOOLS_XFS_VOLUME` names a mounted xfs filesystem,
+on xfs. A second image adds Debian's `ffprobe`, which a suite pins and runs
+as the `ffprobe` kind. The runner then starts the real entry point as PID 1,
+and runs the deployment scenarios: supervisors as PID 1 of their own
 containers on one volume, killed mid-job, restarted and racing. CI runs it
 on x86_64 and arm64.
 

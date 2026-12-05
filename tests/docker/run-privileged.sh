@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The privileged sandbox suite (T42), run in the test image with exactly the
-# D-25 capability set, then a start-up smoke of the real entry point, then
-# the deployment scenarios (tests/docker/scenarios.py, host python3).
+# D-25 capability set; the pinned ffprobe suite in the same image plus
+# Debian's ffprobe; a start-up smoke of the real entry point; then the
+# deployment scenarios (tests/docker/scenarios.py, host python3).
 #
-#   tests/docker/run-privileged.sh            # build, suite, smoke, scenarios
+#   tests/docker/run-privileged.sh    # build, suites, smoke, scenarios
 #
 # Needs Docker and a Docker data root on ext4 or xfs (the smoke's volume).
 set -euo pipefail
@@ -21,23 +22,32 @@ docker build -q -f tests/docker/sandbox.Dockerfile -t "$IMAGE" . >/dev/null
 
 work="$(mktemp -d)"
 volume="doctools-sandbox-smoke-$$"
+gamma="doctools-sandbox-gamma-$$"
 container=""
 cleanup() {
   [ -n "$container" ] && docker rm -f "$container" >/dev/null 2>&1 || true
-  docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  docker volume rm -f "$volume" "$gamma" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 
 echo "== privileged suite"
 # Every writable mount is root-owned and not world-writable, as the start-up
-# allowlist demands; /work/alpha and /work/beta are two separate filesystems
-# (alpha too small for a ceiling reservation, beta large enough).
+# allowlist demands; each /work/<broker> is its own filesystem: alpha too
+# small for a ceiling reservation, beta large enough, gamma a named volume on
+# the Docker data root (ext4 or xfs: directories take blocks there) and, when
+# DOCTOOLS_XFS_VOLUME names a mounted xfs filesystem, delta.
+docker volume create "$gamma" >/dev/null
+extra=()
+if [ -n "${DOCTOOLS_XFS_VOLUME:-}" ]; then
+  extra+=(-v "$DOCTOOLS_XFS_VOLUME:/work/delta")
+fi
 docker run --rm "${D25[@]}" \
   --tmpfs /tmp:rw,exec,mode=755 \
   --tmpfs /dev/mqueue:rw,nosuid,nodev,noexec,mode=755 \
   --tmpfs /work/alpha:rw,nosuid,nodev,noexec,mode=711,size=8m \
   --tmpfs /work/beta:rw,nosuid,nodev,noexec,mode=711,size=64m \
+  -v "$gamma:/work/gamma" "${extra[@]}" \
   -e DOCTOOLS_SANDBOX_PRIVILEGED=1 -e DOCTOOLS_REQUIRE_GOLDENS=1 \
   "$IMAGE" \
   python -m pytest -p no:cacheprovider --no-cov -q -rs \
@@ -48,6 +58,19 @@ if grep -q "flood-canary-7d3f" "$work/suite.log"; then
   echo "a child's stream reached the container log" >&2
   exit 1
 fi
+
+echo "== pinned ffprobe"
+# The default images carry no ffprobe (media Q9); this one adds Debian's, and
+# the suite pins its SHA-256 when it configures the supervisor.
+docker build -q -f tests/docker/sandbox-ffprobe.Dockerfile \
+  --build-arg BASE="$IMAGE" -t "$IMAGE-ffprobe" . >/dev/null
+docker run --rm "${D25[@]}" \
+  --tmpfs /tmp:rw,exec,mode=755 \
+  --tmpfs /dev/mqueue:rw,nosuid,nodev,noexec,mode=755 \
+  -e DOCTOOLS_SANDBOX_PRIVILEGED=1 \
+  "$IMAGE-ffprobe" \
+  python -m pytest -p no:cacheprovider --no-cov -q -rs \
+  tests/privileged/test_privileged_ffprobe.py
 
 echo "== start-up smoke"
 keys="$work/keys"

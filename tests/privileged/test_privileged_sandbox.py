@@ -12,20 +12,16 @@ supervisor's.
 
 from __future__ import annotations
 
-import ctypes
 import dataclasses
 import errno
 import hashlib
 import json
 import os
-import shutil
 import stat
 import sys
-import tempfile
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 from ai_sdk_m8.signed import (
@@ -34,256 +30,37 @@ from ai_sdk_m8.signed import (
     generate_seed,
     public_key_from_seed,
     sign_object,
-    verify_object,
     write_seed_file,
 )
-from pydantic import BaseModel, ConfigDict
 
 from doctools_m8._jcs import canonicalize
 from doctools_m8.sandbox import seccomp, startup
 from doctools_m8.sandbox import supervisor as supervisor_module
 from doctools_m8.sandbox.custody import discard_tree
 from doctools_m8.sandbox.launch import ChildRun, ChildSpec, run_child
-from doctools_m8.sandbox.layout import Identity, provision
-from doctools_m8.sandbox.procs import Reaper, pids_of_uid, sysvipc_owned_by
-from doctools_m8.sandbox.settings import BrokerConfig, Caps, SandboxSettings
-from doctools_m8.sandbox.status import Runtime, Signer
+from doctools_m8.sandbox.layout import Identity
+from doctools_m8.sandbox.procs import Reaper
 from doctools_m8.sandbox.supervisor import ContainmentFailed, Hooks, Supervisor
 from tests.pdf_factory import make_pdf
-from tests.sandbox_support import (
-    BROKER_GID,
-    BROKER_UID,
-    SMALL_CAPS,
-    broker,
-    manifest,
-    settings,
+from tests.privileged.harness import (
+    BETA,
+    CAPS,
+    PRIVILEGED,
+    ROOT,
+    RUNTIME,
+    SIGNER,
+    VOLUMES,
+    Deployment,
+    as_broker,
+    errno_of,
+    hostile,
+    residue,
 )
+from tests.sandbox_support import BROKER_GID, broker
 
-PRIVILEGED = os.getuid() == 0 and os.environ.get("DOCTOOLS_SANDBOX_PRIVILEGED") == "1"
 pytestmark = pytest.mark.skipif(
     not PRIVILEGED, reason="needs the D-25 container (tests/docker/run-privileged.sh)"
 )
-
-ROOT = Identity(0, 0)
-ALPHA = (BROKER_UID, BROKER_GID)
-BETA = broker("beta", uid=4343, gid=4343, parent_types=("job",))
-VOLUMES = Path("/work")
-"""Separate tmpfs mounts at /work/alpha (8 MiB) and /work/beta (64 MiB)."""
-STORE_TYPES = frozenset({"tmpfs", "ext4", "xfs", "btrfs", "overlay"})
-CAPS = dict(SMALL_CAPS, memory_bytes=1 << 31)
-SIGNER = Signer(generate_seed())
-RUNTIME = Runtime(
-    doctools_version="0.1.0",
-    parser_versions={"pypdfium2": "test"},
-    declared_image_ref=None,
-    build_manifest_sha256="b" * 64,
-)
-Launch = Callable[[ChildSpec, Reaper], ChildRun]
-
-
-class Payload(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-
-@pytest.fixture(scope="module", autouse=True)
-def subreaper() -> None:
-    """Orphans come back to the test process, as they do to the PID 1 supervisor."""
-    if PRIVILEGED:
-        libc = ctypes.CDLL(None, use_errno=True)
-        assert libc.prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
-
-
-def as_broker(fn: Callable[[], object], who: tuple[int, int] = ALPHA) -> Any:
-    """Run ``fn`` in a child with a broker's ``(uid, gid)``; return its JSON value."""
-    read_end, write_end = os.pipe()
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - the forked broker reports through the pipe
-        os.close(read_end)
-        payload: dict[str, object] = {"error": "unset"}
-        try:
-            os.setgroups([])
-            os.setgid(who[1])
-            os.setuid(who[0])
-            os.umask(0o077)
-            payload = {"value": fn()}
-        except BaseException as exc:  # noqa: BLE001 - reported to the parent
-            payload = {"error": repr(exc)}
-        finally:
-            os.write(write_end, json.dumps(payload).encode())
-            os._exit(0)
-    os.close(write_end)
-    data = b""
-    while chunk := os.read(read_end, 65536):
-        data += chunk
-    os.close(read_end)
-    os.waitpid(pid, 0)
-    result = json.loads(data)
-    if "error" in result:
-        raise AssertionError(f"broker step failed: {result['error']}")
-    return result["value"]
-
-
-def errno_of(operation: Callable[[], object]) -> int:
-    try:
-        operation()
-    except OSError as exc:
-        return exc.errno or -1
-    return 0
-
-
-def residue(ids: range) -> list[str]:
-    """Every inode an attempt uid or gid owns, on every writable store mount."""
-    with open("/proc/self/mountinfo", encoding="utf-8") as handle:
-        mounts = startup.parse_mountinfo(handle.read())
-    found: list[str] = []
-    for mount in mounts:
-        if not mount.writable or mount.fstype not in STORE_TYPES:
-            continue
-        for directory, subdirectories, files in os.walk(mount.mount_point):
-            for name in subdirectories + files:
-                path = os.path.join(directory, name)
-                info = os.lstat(path)
-                if info.st_uid in ids or info.st_gid in ids:
-                    found.append(path)
-    return found
-
-
-class Deployment:
-    def __init__(
-        self, root: Path, work: Path, config: SandboxSettings, launch: Launch | None
-    ) -> None:
-        self.root = root
-        self.work = work
-        self.config = config
-        self.brokers = {entry.name: entry for entry in config.brokers}
-        for entry in config.brokers:
-            (work / entry.name).mkdir(parents=True, exist_ok=True)
-            provision(str(work), entry, ROOT)
-        self.alpha = work / "alpha"
-        self.broker = config.brokers[0]
-        self.events: list[dict[str, object]] = []
-        self.specs: list[ChildSpec] = []
-
-        def recorded(spec: ChildSpec, reaper: Reaper) -> ChildRun:
-            self.specs.append(spec)
-            return (launch or run_child)(spec, reaper)
-
-        self.sup = Supervisor(
-            config,
-            signer=SIGNER,
-            runtime=RUNTIME,
-            me=ROOT,
-            install_filter=seccomp.install(seccomp.export_bpf()),
-            work_root=str(work),
-            hooks=Hooks(launch=recorded, log=self.events.append),
-        )
-
-    def who(self, name: str) -> tuple[int, int]:
-        return self.brokers[name].uid, self.brokers[name].gid
-
-    def submit(
-        self, files: dict[str, bytes], *, broker: str = "alpha", **fields: Any
-    ) -> str:
-        parent_type = fields.pop("parent_type", self.brokers[broker].parent_types[0])
-        body = manifest(caps=fields.pop("caps", CAPS), **fields)
-        body["parent"]["type"] = parent_type
-        entry = self.entry(str(body["invocation_id"]), broker, body["parent"]["id"])
-
-        def write() -> None:
-            entry.mkdir(parents=True)
-            (entry / "job.json").write_bytes(json.dumps(body).encode())
-            for name, data in files.items():
-                (entry / name).write_bytes(data)
-
-        as_broker(write, self.who(broker))
-        return str(body["invocation_id"])
-
-    def entry(
-        self, invocation_id: str, broker: str = "alpha", parent_id: str = "run-1"
-    ) -> Path:
-        return self.work / broker / "inbox" / parent_id / invocation_id
-
-    def status(self, invocation_id: str, broker: str = "alpha") -> dict[str, Any]:
-        path = self.work / broker / ".status" / invocation_id
-        signed = json.loads(path.read_bytes())
-        verify_object(
-            signed,
-            domain=Domain.SANDBOX_ATTESTATION,
-            public_keys={SIGNER.kid: SIGNER.public_key},
-            model=Payload,
-        )
-        return dict(signed["record"])
-
-    def output(
-        self, invocation_id: str, name: str = "result.json", broker: str = "alpha"
-    ) -> bytes:
-        return (self.work / broker / ".out" / invocation_id / name).read_bytes()
-
-    def state(self, broker: str) -> dict[str, Any]:
-        return dict(
-            json.loads((self.work / broker / ".admission" / "state.json").read_bytes())
-        )
-
-    def contained(self) -> None:
-        """No attempt uid kept a process, an IPC object, a tree or a single inode."""
-        for spec in self.specs:
-            assert pids_of_uid(spec.uid) == []
-            assert sysvipc_owned_by(spec.uid) == []
-        for name in self.brokers:
-            assert os.listdir(self.work / name / ".exec") == []
-        assert residue(self.config.attempt_ids) == []
-
-
-def _wipe(volume: Path, who: tuple[int, int]) -> None:
-    """Empty a reused volume: the inbox as its broker, the rest as root (owner)."""
-    inbox = volume / "inbox"
-    as_broker(lambda: [shutil.rmtree(entry) for entry in inbox.iterdir()], who)
-    for tree in volume.iterdir():
-        if tree.name == "inbox":
-            continue
-        for directory, _, _ in os.walk(tree):
-            os.chown(directory, 0, 0)
-            os.chmod(directory, 0o700)
-        shutil.rmtree(tree)
-
-
-@pytest.fixture
-def deploy() -> Iterator[Callable[..., Deployment]]:
-    made: list[Deployment] = []
-    root = Path(tempfile.mkdtemp(dir="/tmp"))
-    os.chmod(root, 0o755)  # the broker traverses to its inbox
-
-    def factory(
-        launch: Launch | None = None,
-        *,
-        brokers: tuple[BrokerConfig, ...] = (broker(),),
-        volumes: bool = False,
-        **overrides: Any,
-    ) -> Deployment:
-        if volumes and not all(os.path.ismount(VOLUMES / b.name) for b in brokers):
-            pytest.skip("needs the /work/<broker> tmpfs volumes of the runner")
-        config = settings(*brokers, ceilings=Caps(**CAPS), **overrides)
-        work = VOLUMES if volumes else root / "work"
-        made.append(Deployment(root, work, config, launch))
-        return made[-1]
-
-    yield factory
-    for deployment in made:
-        deployment.sup.close()
-        if deployment.work == VOLUMES:
-            for entry in deployment.config.brokers:
-                _wipe(VOLUMES / entry.name, (entry.uid, entry.gid))
-    shutil.rmtree(root, ignore_errors=True)
-
-
-def hostile(code: str, *args: object) -> Launch:
-    """The real launcher, running ``code`` (with ``args``) instead of the child module."""
-
-    def launch(spec: ChildSpec, reaper: Reaper) -> ChildRun:
-        argv = [sys.executable, "-I", "-B", "-c", code, *map(str, args)]
-        return run_child(dataclasses.replace(spec, argv=argv), reaper)
-
-    return launch
 
 
 # -- the genuine child -------------------------------------------------------------
@@ -1111,36 +888,157 @@ def test_a_crowded_inbox_never_starves_another_broker(
     assert os.listdir(d.alpha / ".claims") == []
 
 
-def test_peak_disk_stays_within_the_reservation(
-    deploy: Callable[..., Deployment], monkeypatch: pytest.MonkeyPatch
+# -- storage ------------------------------------------------------------------------
+
+FILLER = ".fill"
+"""A broker's own file in its inbox: no parent id, so the scanner never opens it."""
+
+
+def fill(volume: Path, room: int) -> int:
+    """As the broker: write into the inbox until the volume is full, then free ``room``."""
+    fd = os.open(volume / "inbox" / FILLER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    written = 0
+    try:
+        for size in (1 << 20, 1 << 12, 1):
+            chunk = b"f" * size
+            while True:
+                try:
+                    written += os.write(fd, chunk)
+                except OSError as exc:
+                    if exc.errno != errno.ENOSPC:
+                        raise
+                    break
+        os.ftruncate(fd, written - room)
+    finally:
+        os.close(fd)
+    return written
+
+
+@pytest.mark.parametrize("room", [0, 16 << 10], ids=["no-room", "room-for-a-status"])
+def test_a_broker_filling_its_volume_fails_only_its_own_invocation(
+    deploy: Callable[..., Deployment], room: int
 ) -> None:
-    near_cap = int(CAPS["max_output_bytes"] * 0.9)
-    code = f"open('result.json', 'w').write('\"' + 'x' * {near_cap} + '\"')"
-    d = deploy(hostile(code), brokers=(broker(), BETA), volumes=True)
-    volume = d.work / "beta"
+    # The child writes a 60 kB result; once it has exited, the broker fills
+    # its own volume (§5.1: outside every reservation) so that publishing
+    # fails. With no room left the status cannot be written either.
+    child = hostile("open('result.json', 'w').write('\"' + 'x' * 60_000 + '\"')")
+    filled: list[int] = []
 
-    def used() -> tuple[int, int]:
-        info = os.statvfs(volume)
-        return (
-            (info.f_blocks - info.f_bfree) * info.f_frsize,
-            info.f_files - info.f_ffree,
-        )
+    def launch(spec: ChildSpec, reaper: Reaper) -> ChildRun:
+        run = child(spec, reaper)
+        if not filled:
+            filled.append(as_broker(lambda: fill(VOLUMES / "alpha", room)))
+        return run
 
-    peaks: list[tuple[int, int]] = []
+    d = deploy(launch, brokers=(broker(), BETA), volumes=True)
+    victim = d.submit({"in.txt": b"a"}, kind="inspect", caps=SMALL)
+    pending = d.submit({"in.txt": b"b"}, kind="inspect", caps=SMALL, parent_id="run-2")
+    first = d.submit({"in.txt": b"c"}, kind="inspect", caps=SMALL, broker="beta")
+    assert d.sup.turn()  # alpha's victim, then beta's first
+    assert filled and d.status(first, broker="beta")["status"] == "done"
+    assert not (d.alpha / ".out" / victim).exists()  # nothing published
+    if room:
+        record = d.status(victim)
+        assert (record["status"], record["outputs"]) == ("storage_exhausted", [])
+    else:
+        assert not (d.alpha / ".status" / victim).exists()
+        assert any(e["event"] == "status_unwritten" for e in d.events)
+
+    # alpha's next invocation is refused while its volume stays full; beta
+    # keeps admitting and completing; the victim is never run again.
+    second = d.submit({"in.txt": b"d"}, kind="inspect", caps=SMALL, broker="beta")
+    d.sup.turn()
+    assert d.status(second, broker="beta")["status"] == "done"
+    assert not (d.alpha / ".claims" / pending).exists()
+    assert any(
+        e == {"event": "refused", "broker": "alpha", "reason": "capacity_exhausted"}
+        for e in d.events
+    )
+    as_broker(lambda: (VOLUMES / "alpha" / "inbox" / FILLER).unlink())
+    assert d.sup.turn()
+    assert d.status(pending)["status"] == "done"
+    assert len(d.specs) == 4  # victim, first, second, pending: no replay
+    assert (d.alpha / ".claims" / victim).exists()  # its tombstone
+    d.contained()
+
+
+DISK_BROKERS = {
+    "beta": BETA,
+    "gamma": broker("gamma", uid=4444, gid=4444, parent_types=("gamma",)),
+    "delta": broker("delta", uid=4545, gid=4545, parent_types=("delta",)),
+}
+PARSE_OUTPUTS = ("result.json", "document.v1.json.gz", "document.partial.v1.json.gz")
+WRITE_OUTPUTS = """
+import sys
+for name in sys.argv[2:]:
+    open(name, "wb").write(b"o" * int(sys.argv[1]))
+"""
+
+
+def allocated(volume: Path) -> tuple[int, int]:
+    """Bytes allocated to every inode on the volume, directories included; inodes."""
+    total, inodes = os.lstat(volume).st_blocks * 512, 1
+    for directory, subdirectories, files in os.walk(volume):
+        for name in subdirectories + files:
+            total += os.lstat(os.path.join(directory, name)).st_blocks * 512
+            inodes += 1
+    return total, inodes
+
+
+def used(volume: Path) -> tuple[int, int] | None:
+    """What ``statvfs`` shows in use, for a volume no one else writes to."""
+    info = os.statvfs(volume)
+    if info.f_blocks * info.f_frsize > 1 << 30:
+        return None  # a named volume: the Docker data root, shared with the host
+    return (info.f_blocks - info.f_bfree) * info.f_frsize, info.f_files - info.f_ffree
+
+
+@pytest.mark.parametrize("name", DISK_BROKERS, ids=["tmpfs", "data-root", "xfs"])
+def test_peak_disk_stays_within_the_reservation(
+    deploy: Callable[..., Deployment], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    # The worst case the caps allow: the input and every output end one byte
+    # into a block, and on ext4 or xfs every directory takes space.
+    if not os.path.ismount(VOLUMES / name):
+        pytest.skip(f"the runner provides no /work/{name}")
+    block = os.statvfs(VOLUMES / name).f_frsize
+    blocks_each = (CAPS["max_output_bytes"] // len(PARSE_OUTPUTS) - 1) // block
+    each = blocks_each * block + 1
+    size = (CAPS["max_input_bytes"] - 1) // block * block + 1
+    d = deploy(
+        hostile(WRITE_OUTPUTS, each, *PARSE_OUTPUTS),
+        brokers=(DISK_BROKERS[name],),
+        volumes=True,
+    )
+    volume = d.work / name
+    peaks: list[tuple[tuple[int, int], tuple[int, int] | None]] = []
 
     def measured(exec_fd: int, invocation_id: str, me: Identity) -> bool:
-        peaks.append(used())  # inputs and outputs are both still held twice
+        # Every copy is still there: the inbox entry and the private tree,
+        # the outbox, the claim and the status.
+        peaks.append((allocated(volume), used(volume)))
         return discard_tree(exec_fd, invocation_id, me)
 
     monkeypatch.setattr(supervisor_module, "discard_tree", measured)
-    before = used()
-    near_input = b"i" * int(CAPS["max_input_bytes"] * 0.9)
-    invocation_id = d.submit({"in.txt": near_input}, kind="inspect", broker="beta")
+    before = (allocated(volume), used(volume))
+    invocation_id = d.submit(
+        {"in.pdf": b"i" * size},
+        broker=name,
+        kind="parse",
+        inputs=("in.pdf",),
+        parent_id=f"{name}-run",
+    )
     assert d.sup.turn()
-    assert d.status(invocation_id, broker="beta")["status"] == "done"
-    claim = json.loads((volume / ".claims" / invocation_id).read_bytes())
-    (peak,) = peaks
-    grown = (peak[0] - before[0], peak[1] - before[1])
-    assert grown[0] >= 2 * len(near_input) + 2 * near_cap  # the copies are all there
-    assert grown[0] <= claim["reservation"]["bytes"]
-    assert grown[1] <= claim["reservation"]["inodes"]
+    assert d.status(invocation_id, broker=name)["status"] == "done"
+    reservation = json.loads((volume / ".claims" / invocation_id).read_bytes())[
+        "reservation"
+    ]
+    ((walked, seen),) = peaks
+    grown = (walked[0] - before[0][0], walked[1] - before[0][1])
+    assert grown[0] >= 2 * size + 2 * len(PARSE_OUTPUTS) * each  # all there
+    assert grown[0] <= reservation["bytes"], (grown, reservation)
+    assert grown[1] <= reservation["inodes"], (grown, reservation)
+    if seen is not None and before[1] is not None:
+        shown = (seen[0] - before[1][0], seen[1] - before[1][1])
+        assert shown[0] <= reservation["bytes"], (shown, reservation)
+        assert shown[1] <= reservation["inodes"], (shown, reservation)

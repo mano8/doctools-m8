@@ -267,6 +267,14 @@ class Deployment:
                         ids.append(event["invocation_id"])
         return ids
 
+    def dump(self) -> None:
+        """Every replica's events, for a failed scenario."""
+        for container in self.replicas:
+            print(f"-- {container}", file=sys.stderr, flush=True)
+            subprocess.run(
+                ["docker", "logs", container], stdout=sys.stderr, stderr=sys.stderr
+            )
+
     def close(self) -> None:
         for container in self.replicas:
             docker("rm", "-f", container, check=False)
@@ -312,6 +320,9 @@ def death_and_restart(keys: Path) -> None:
             "death and restart: the namespace took the child; no replay; "
             "the orphan swept after lease + grace, the later job spared"
         )
+    except AssertionError:
+        d.dump()
+        raise
     finally:
         d.close()
 
@@ -335,9 +346,8 @@ def replicas_racing(keys: Path) -> None:
         seen = d.observe()
         orphans = [i for i in ids if i not in seen["status"]]
         assert len(orphans) <= 1, orphans
-        assert all(
-            seen["status"][i]["status"] == "done" for i in ids if i not in orphans
-        )
+        ended = {i: seen["status"][i]["status"] for i in ids if i not in orphans}
+        assert set(ended.values()) == {"done"}, ended
         completed = d.completed()
         assert sorted(completed) == sorted(set(completed)), "a job completed twice"
         assert set(completed) == set(ids) - set(orphans)
@@ -348,6 +358,9 @@ def replicas_racing(keys: Path) -> None:
             f"replicas racing: {len(ids)} jobs, {len(replicas)} replicas claimed, "
             f"{len(orphans)} orphan of the killed replica, none twice"
         )
+    except AssertionError:
+        d.dump()
+        raise
     finally:
         d.close()
 
