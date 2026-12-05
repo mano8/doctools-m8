@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import doctools_m8
 from doctools_m8 import text as text_module
 from doctools_m8.text import PlainTextParser, TextError, TextLimits, decode_text
 
@@ -145,5 +146,5 @@ def test_whitespace_only_input_has_no_blocks(tmp_path: Path) -> None:
 
 def test_parser_identity() -> None:
     parser = PlainTextParser(TextLimits(max_block_bytes=5))
-    assert parser.name == "plaintext" and parser.version == "0.1.0"
+    assert parser.name == "plaintext" and parser.version == doctools_m8.__version__
     assert parser.config["max_block_bytes"] == 5

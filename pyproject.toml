@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "doctools-m8"
-version = "0.1.0"
+version = "0.2.0"
 description = "Media-neutral document toolkit: models, revisions, the versioned artifact envelope, the PDF/plain-text parsers, the parser sandbox supervisor and the provenance verifier."
 readme = "README.md"
 license = "Apache-2.0"
@@ -44,6 +44,12 @@ docling = []
 test = ["pytest>=8.0", "pytest-cov>=6.0", "coverage>=7.0", "hypothesis>=6.100",
         "pyyaml>=6.0", "types-PyYAML", "pyseccomp==0.1.2"]
 dev = ["ruff>=0.9.0", "mypy>=1.14.0", "bandit>=1.8.0"]
+
+[project.urls]
+Homepage = "https://github.com/mano8/doctools-m8"
+Repository = "https://github.com/mano8/doctools-m8"
+Changelog = "https://github.com/mano8/doctools-m8/blob/main/CHANGELOG.md"
+"Issue Tracker" = "https://github.com/mano8/doctools-m8/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["doctools_m8"]

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import doctools_m8
 from doctools_m8 import pdf
 from doctools_m8.pdf import (
     InspectionLimits,
@@ -125,7 +126,7 @@ def test_parser_extracts_blocks_in_reading_order(text_pdf: Path) -> None:
 def test_parser_identity_feeds_parse_revision() -> None:
     parser = PdfiumParser(PdfLimits(max_pages=7, max_text_bytes=99))
     assert parser.name == "pdfium"
-    assert parser.version.startswith("0.1.0+pypdfium2.")
+    assert parser.version.startswith(f"{doctools_m8.__version__}+pypdfium2.")
     assert parser.config == PdfiumParser().config  # limits never change the identity
     assert "max_pages" not in parser.config
     assert set(pdfium_versions()) == {"pypdfium2", "pdfium"}

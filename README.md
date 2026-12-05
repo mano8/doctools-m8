@@ -1,13 +1,22 @@
 # doctools-m8
 
+[![CI/CD](https://github.com/mano8/doctools-m8/actions/workflows/CI.yaml/badge.svg?branch=main)](https://github.com/mano8/doctools-m8/actions/workflows/CI.yaml)
+[![PyPI version](https://img.shields.io/pypi/v/doctools-m8)](https://pypi.org/project/doctools-m8/)
+[![Python](https://img.shields.io/pypi/pyversions/doctools-m8)](https://pypi.org/project/doctools-m8/)
+[![PyPI Downloads](https://static.pepy.tech/personalized-badge/doctools-m8?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/doctools-m8)
+[![Codacy Badge](https://app.codacy.com/project/badge/Grade/b6ee65e56dff40cfab968069026b171a)](https://app.codacy.com/gh/mano8/doctools-m8/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
+[![codecov](https://codecov.io/gh/mano8/doctools-m8/graph/badge.svg?token=HBIV5BSHJ2)](https://codecov.io/gh/mano8/doctools-m8)
+
 Media-neutral document toolkit: models and protocols, revision identities,
 the versioned and integrity-checked artifact envelope with a bounded
 incremental reader, the PDF and plain-text parsers, the parser sandbox
 supervisor (invocations, private execution tree, attestation) and the
 provenance verifier for the sandbox-attestation and gateway-receipt chain.
 
-> Status: pre-release. The pure-Python core, the PDF and plain-text parsers,
-> the sandbox supervisor and the provenance verifier are in place.
+> Status: alpha (`0.2.0`). The pure-Python core, the PDF and plain-text
+> parsers, the sandbox supervisor and the provenance verifier are released;
+> OCR planning, chunking and extraction follow in `0.3.0`. See
+> [CHANGELOG.md](https://github.com/mano8/doctools-m8/blob/main/CHANGELOG.md).
 
 ## Core modules
 
@@ -166,4 +175,4 @@ on x86_64 and arm64.
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0 — see [LICENSE](https://github.com/mano8/doctools-m8/blob/main/LICENSE).
