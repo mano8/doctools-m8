@@ -51,8 +51,8 @@ computed before parsing.
 `doctools_m8.sandbox` (extra `sandbox`) is the supervisor of the C-19
 invocation protocol: brokers drop invocations (`inspect`, `parse`, `merge`,
 `ffprobe`) into their own volume's inbox. The supervisor claims each one
-exactly once under a serialized admission (quotas and a capacity
-reservation), copies the inputs into a private tree and runs the child under a
+exactly once under a serialized admission (quotas on the invocations in
+flight and retained, and a capacity reservation), copies the inputs into a private tree and runs the child under a
 fresh attempt uid with rlimits and a seccomp filter. It ends every process
 of that uid (kill-by-uid convergence), validates and publishes the outputs
 root-owned, and writes a status signed under the
@@ -106,8 +106,11 @@ tests/docker/run-privileged.sh
 
 The unprivileged suite runs the sandbox against the runner's own uid. The
 privileged suite runs it in the test image with attempt uids, kill-by-uid
-convergence, hostile children and the seccomp BPF goldens, then starts the
-real entry point as PID 1.
+convergence, hostile children and hostile brokers, two broker volumes and
+the seccomp BPF goldens. The runner then starts the real entry point as
+PID 1, and runs the deployment scenarios: supervisors as PID 1 of their own
+containers on one volume, killed mid-job, restarted and racing. CI runs it
+on x86_64 and arm64.
 
 ## License
 

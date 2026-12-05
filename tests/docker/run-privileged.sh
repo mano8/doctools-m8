@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The privileged sandbox suite (T42), run in the test image with exactly the
-# D-25 capability set, then a start-up smoke of the real entry point.
+# D-25 capability set, then a start-up smoke of the real entry point, then
+# the deployment scenarios (tests/docker/scenarios.py, host python3).
 #
-#   tests/docker/run-privileged.sh            # build, suite, smoke
+#   tests/docker/run-privileged.sh            # build, suite, smoke, scenarios
 #
 # Needs Docker and a Docker data root on ext4 or xfs (the smoke's volume).
 set -euo pipefail
@@ -88,3 +89,8 @@ if [ "$code" != "0" ]; then
   exit 1
 fi
 echo "start-up smoke: started, stopped cleanly"
+
+echo "== deployment scenarios"
+# Several supervisors as PID 1 of their own containers on one volume:
+# death mid-job and restart, and replicas racing with one killed.
+python3 tests/docker/scenarios.py "$IMAGE"

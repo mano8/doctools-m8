@@ -31,7 +31,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the partial one when pages need OCR) and the A2 `merge`.
 - `normalization_revision()` accepts the OCR receipt's `ocr_options_hash`
   as the OCR config.
-- A privileged test suite (`tests/docker/run-privileged.sh`) and its CI job.
+- A privileged test suite and deployment scenarios
+  (`tests/docker/run-privileged.sh`), and their CI job on x86_64 and arm64.
 
 ### Changed
 
