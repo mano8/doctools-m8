@@ -84,14 +84,14 @@ def state(tmp_path: Path) -> dict[str, Any]:
 def test_reservation_arithmetic(config: SandboxSettings) -> None:
     caps = Caps(**SMALL_CAPS)
     one = reservation_for(1, caps, config, 4096)
+    assert one.inodes == 3 + 3 + 1 + 4 + config.output_overshoot_inodes + 1 + 4 + 3
     assert one.bytes == (
         2 * caps.max_input_bytes
         + 2 * caps.max_output_bytes
         + config.output_overshoot_bytes
         + admission.RECORD_BYTES
-        + (1 + 2 * caps.max_output_files + 3) * 4096
+        + one.inodes * 4096  # a block for every entry, directories included
     )
-    assert one.inodes == 3 + 3 + 1 + 4 + config.output_overshoot_inodes + 1 + 4 + 3
     assert ceiling_reservation(config, 4096) == reservation_for(3, caps, config, 4096)
 
 
@@ -332,6 +332,34 @@ def test_an_advisory_state_write_failure_never_fails_admission(
 
     monkeypatch.setattr(admission, "replace_record", full)
     assert isinstance(run(volume_fd, config, keyed()), Admitted)
+
+
+@pytest.mark.parametrize("way", ["tmpfile", "temporary"])
+def test_a_claim_the_full_volume_cannot_hold_is_a_refusal(
+    tmp_path: Path,
+    volume_fd: int,
+    config: SandboxSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    # The broker filled its volume after the statvfs: the claim write fails.
+    real_open = fsutil.os.open
+
+    def opened(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if flags & os.O_TMPFILE == os.O_TMPFILE and way == "temporary":
+            raise OSError(errno.EOPNOTSUPP, "no O_TMPFILE")
+        return int(real_open(path, flags, *args, **kwargs))
+
+    def full(fd: int, data: bytes) -> None:
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(fsutil.os, "open", opened)
+    monkeypatch.setattr(fsutil, "_write_all", full)
+    entry = keyed()
+    assert run(volume_fd, config, entry) == Refused("capacity_exhausted")
+    assert os.listdir(tmp_path / "alpha" / ".claims") == []  # nothing left
+    monkeypatch.undo()
+    assert isinstance(run(volume_fd, config, entry), Admitted)  # pending, not lost
 
 
 def test_ffprobe_is_listed_only_when_enabled(tmp_path: Path, volume_fd: int) -> None:

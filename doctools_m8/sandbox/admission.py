@@ -13,7 +13,9 @@ skips that broker for this turn. Under the lock, in this order:
 5. publish the complete claim atomically (``EEXIST``: consumed);
 6. update the advisory ``.admission/state.json``; release the lock.
 
-A refusal at steps 2–4 creates no claim, no tombstone and no status. The
+A refusal at steps 2–4 creates no claim, no tombstone and no status; so
+does a claim that cannot be written at step 5 (``ENOSPC``, ``EDQUOT``,
+``EIO``: the volume filled since step 1), refused ``capacity_exhausted``. The
 claim is immutable and root-owned: its ``lease_until`` and ``reservation``
 survive any supervisor crash, so the quotas and the capacity rule hold
 exactly across any number of supervisors sharing the volume.
@@ -169,15 +171,13 @@ class Consumed:
 def reservation_for(
     n_inputs: int, caps: Caps, settings: SandboxSettings, block_size: int
 ) -> Reservation:
-    """§5.1's reservation, from the clamped caps of one invocation."""
-    files = n_inputs + 2 * caps.max_output_files + 3
-    data = (
-        2 * n_inputs * caps.max_input_bytes
-        + 2 * caps.max_output_bytes
-        + settings.output_overshoot_bytes
-        + RECORD_BYTES
-        + files * block_size
-    )
+    """
+    §5.1's reservation, from the clamped caps of one invocation.
+
+    Every inode it counts is also given one block, on top of the bytes: a
+    file rounds up to a whole block, and on ext4 or xfs each directory it
+    creates (``.exec/<id>``, ``in/``, ``out/``, ``.out/<id>``) takes one.
+    """
     inodes = (
         (n_inputs + 2)  # its inbox entries: inputs, job.json, the directory
         + 3  # the .exec tree: invocation directory, in/, out/
@@ -187,6 +187,13 @@ def reservation_for(
         + 1  # the outbox directory
         + caps.max_output_files  # outbox copies
         + 3  # claim, status, status temporary
+    )
+    data = (
+        2 * n_inputs * caps.max_input_bytes
+        + 2 * caps.max_output_bytes
+        + settings.output_overshoot_bytes
+        + RECORD_BYTES
+        + inodes * block_size
     )
     return Reservation(bytes=data, inodes=inodes)
 
@@ -482,6 +489,12 @@ def _admit_locked(
             )
         except FileExistsError:
             return Consumed()
+        except StorageError:
+            # The broker filled its volume since the statvfs: refuse, as if
+            # step 4 had seen it; only a discarded temporary is left (§5.1).
+            refused = Refused("capacity_exhausted")
+            _write_state(admission_fd, broker, me, settings, state, refused.reason, now)
+            return refused
         admitted = _with(state, request.reservation)
         _write_state(admission_fd, broker, me, settings, admitted, None, now)
         return Admitted(claim)
