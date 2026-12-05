@@ -48,7 +48,7 @@ from doctools_m8.sandbox.layout import Identity, provision
 from doctools_m8.sandbox.procs import Reaper, pids_of_uid, sysvipc_owned_by
 from doctools_m8.sandbox.settings import BrokerConfig, Caps, SandboxSettings
 from doctools_m8.sandbox.status import Runtime, Signer
-from doctools_m8.sandbox.supervisor import ContainmentFailed, Supervisor
+from doctools_m8.sandbox.supervisor import ContainmentFailed, Hooks, Supervisor
 from tests.pdf_factory import make_pdf
 from tests.sandbox_support import (
     BROKER_GID,
@@ -175,8 +175,7 @@ class Deployment:
             me=ROOT,
             install_filter=seccomp.install(seccomp.export_bpf()),
             work_root=str(work),
-            launch=recorded,
-            log=self.events.append,
+            hooks=Hooks(launch=recorded, log=self.events.append),
         )
 
     def who(self, name: str) -> tuple[int, int]:
@@ -630,7 +629,7 @@ def test_two_supervisors_claim_an_invocation_once(
                     me=ROOT,
                     install_filter=seccomp.install(seccomp.export_bpf()),
                     work_root=str(d.work),
-                    log=lambda event: None,
+                    hooks=Hooks(log=lambda event: None),
                 )
                 code = 1 if replica.serve(d.broker) else 0
             finally:

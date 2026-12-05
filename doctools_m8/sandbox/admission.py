@@ -60,11 +60,13 @@ __all__ = [
     "MAX_CLAIM_BYTES",
     "RECORD_BYTES",
     "Admitted",
+    "Admitter",
     "ClaimRecord",
     "ClaimView",
     "Consumed",
     "Contended",
     "Refused",
+    "Request",
     "Reservation",
     "admit",
     "read_claims",
@@ -277,6 +279,20 @@ def _measure(
     )
 
 
+def _parent_refusal(
+    views: list[ClaimView], keyed: Keyed, settings: SandboxSettings
+) -> Refused | None:
+    if keyed.parent is None:
+        return None
+    key = (keyed.parent.type, keyed.parent.id, keyed.parent.attempt)
+    same = sum(1 for view in views if view.parent_key() == key)
+    ordinal = keyed.manifest.ordinal if keyed.manifest else 0
+    limit = settings.max_invocations_per_parent
+    if same + 1 > limit or ordinal > limit:
+        return Refused("quota_exceeded", per_parent=True)
+    return None
+
+
 def _check(
     state: _State,
     views: list[ClaimView],
@@ -289,15 +305,9 @@ def _check(
         or state.tombstones >= settings.max_tombstones_per_broker
     ):
         return Refused("quota_exceeded")
-    if keyed.parent is not None:
-        key = (keyed.parent.type, keyed.parent.id, keyed.parent.attempt)
-        same = sum(1 for view in views if view.parent_key() == key)
-        ordinal = keyed.manifest.ordinal if keyed.manifest else 0
-        if (
-            same + 1 > settings.max_invocations_per_parent
-            or ordinal > settings.max_invocations_per_parent
-        ):
-            return Refused("quota_exceeded", per_parent=True)
+    per_parent = _parent_refusal(views, keyed, settings)
+    if per_parent is not None:
+        return per_parent
     free_bytes = state.available_bytes - state.outstanding.bytes - reservation.bytes
     free_inodes = state.available_inodes - state.outstanding.inodes - reservation.inodes
     if (
@@ -359,55 +369,80 @@ def _lock(admission_fd: int) -> int | None:
     return fd
 
 
+@dataclass(frozen=True)
+class Admitter:
+    """The supervisor replica admitting into one broker's volume."""
+
+    broker: BrokerConfig
+    settings: SandboxSettings
+    me: Identity
+    replica_id: str
+    clock: Callable[[], float]
+
+
+@dataclass(frozen=True)
+class Request:
+    """One keyed invocation asking for a claim."""
+
+    keyed: Keyed
+    reservation: Reservation
+    lease_seconds: int
+
+
 def admit(
-    volume_fd: int,
-    broker: BrokerConfig,
-    keyed: Keyed,
-    reservation: Reservation,
-    lease_seconds: int,
-    settings: SandboxSettings,
-    me: Identity,
-    replica_id: str,
-    clock: Callable[[], float],
+    volume_fd: int, admitter: Admitter, request: Request
 ) -> Admitted | Refused | Contended | Consumed:
-    """Run §5.1's six steps for one keyed invocation of ``broker``."""
+    """Run §5.1's six steps for one keyed invocation of ``admitter.broker``."""
     admission_fd = open_dir(volume_fd, ADMISSION)
     try:
         lock_fd = _lock(admission_fd)
         if lock_fd is None:
             return Contended()
         try:
-            return _admit_locked(
-                volume_fd,
-                admission_fd,
-                broker,
-                keyed,
-                reservation,
-                lease_seconds,
-                settings,
-                me,
-                replica_id,
-                clock,
-            )
+            return _admit_locked(volume_fd, admission_fd, admitter, request)
         finally:
             os.close(lock_fd)  # releases the flock
     finally:
         os.close(admission_fd)
 
 
+def _claim(admitter: Admitter, request: Request, now: int) -> ClaimRecord:
+    keyed = request.keyed
+    manifest = keyed.manifest
+    lease = min(request.lease_seconds, admitter.settings.max_lease_seconds)
+    return ClaimRecord(
+        replica_id=admitter.replica_id,
+        claim_token=secrets.token_hex(16),
+        broker=admitter.broker.name,
+        parent=keyed.parent,
+        invocation_id=keyed.invocation_id,
+        ordinal=manifest.ordinal if manifest else None,
+        kind=manifest.kind if manifest else None,
+        lease_until=now + lease,
+        claimed_at=now,
+        reservation=request.reservation,
+    )
+
+
+def _with(state: _State, reservation: Reservation) -> _State:
+    """``state`` once one more claim holds ``reservation``."""
+    return _State(
+        live=state.live + 1,
+        tombstones=state.tombstones + 1,
+        available_bytes=state.available_bytes,
+        available_inodes=state.available_inodes,
+        outstanding=Reservation(
+            bytes=state.outstanding.bytes + reservation.bytes,
+            inodes=state.outstanding.inodes + reservation.inodes,
+        ),
+    )
+
+
 def _admit_locked(
-    volume_fd: int,
-    admission_fd: int,
-    broker: BrokerConfig,
-    keyed: Keyed,
-    reservation: Reservation,
-    lease_seconds: int,
-    settings: SandboxSettings,
-    me: Identity,
-    replica_id: str,
-    clock: Callable[[], float],
+    volume_fd: int, admission_fd: int, admitter: Admitter, request: Request
 ) -> Admitted | Refused | Consumed:
-    now = int(clock())
+    now = int(admitter.clock())
+    broker, settings, me = admitter.broker, admitter.settings, admitter.me
     claims_fd = open_dir(volume_fd, CLAIMS)
     try:
         views = read_claims(claims_fd)
@@ -415,27 +450,15 @@ def _admit_locked(
         state = _measure(
             volume_fd, views, settings, now, ceiling_reservation(settings, block)
         )
-        refused = _check(state, views, keyed, reservation, settings)
+        refused = _check(state, views, request.keyed, request.reservation, settings)
         if refused is not None:
             _write_state(admission_fd, broker, me, settings, state, refused.reason, now)
             return refused
-        manifest = keyed.manifest
-        claim = ClaimRecord(
-            replica_id=replica_id,
-            claim_token=secrets.token_hex(16),
-            broker=broker.name,
-            parent=keyed.parent,
-            invocation_id=keyed.invocation_id,
-            ordinal=manifest.ordinal if manifest else None,
-            kind=manifest.kind if manifest else None,
-            lease_until=now + min(lease_seconds, settings.max_lease_seconds),
-            claimed_at=now,
-            reservation=reservation,
-        )
+        claim = _claim(admitter, request, now)
         try:
             publish_record(
                 claims_fd,
-                keyed.invocation_id,
+                claim.invocation_id,
                 canonicalize(claim.model_dump(mode="json")),
                 me.supervisor_uid,
                 broker.gid,
@@ -443,16 +466,7 @@ def _admit_locked(
             )
         except FileExistsError:
             return Consumed()
-        admitted = _State(
-            live=state.live + 1,
-            tombstones=state.tombstones + 1,
-            available_bytes=state.available_bytes,
-            available_inodes=state.available_inodes,
-            outstanding=Reservation(
-                bytes=state.outstanding.bytes + reservation.bytes,
-                inodes=state.outstanding.inodes + reservation.inodes,
-            ),
-        )
+        admitted = _with(state, request.reservation)
         _write_state(admission_fd, broker, me, settings, admitted, None, now)
         return Admitted(claim)
     finally:

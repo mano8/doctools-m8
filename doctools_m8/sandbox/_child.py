@@ -53,6 +53,7 @@ from doctools_m8.artifact import (
     DOCUMENT_FILENAME,
     ArtifactIdentity,
     ArtifactReadError,
+    Envelope,
     EnvelopeHeader,
     OcrExecution,
     Producer,
@@ -409,24 +410,16 @@ def _apply_ocr(
     return merged, filled
 
 
-def _merge(spec: Spec) -> dict[str, object]:
-    from doctools_m8.pdf import PdfiumParser
-
-    partial_name, ocr_name, receipt_name = MERGE_INPUTS
-    receipt = _receipt(receipt_name)
-    ocr = _ocr_result(ocr_name, spec.caps, receipt.result_sha256)
-    source_sha256 = receipt.input_sha256
-    parser = PdfiumParser()
-    parse_rev = parse_revision(
-        source_sha256, parser.name, parser.version, parser.config
-    )
-    identity = _identity(spec, source_sha256, parse_rev)
-    size, sha256 = _sha256_of(partial_name)
+def _read_partial(
+    spec: Spec, name: str, identity: dict[str, object], producer: Producer
+) -> Envelope:
+    """The partial envelope of the same source, parse and producer, or a failure."""
+    size, sha256 = _sha256_of(name)
     try:
         expected = ArtifactIdentity.model_validate(
             {**identity, "normalization_revision": None}
         )
-        with open(_input(partial_name), "rb") as handle:
+        with open(_input(name), "rb") as handle:
             envelope = read_envelope(
                 handle,
                 expected_size=size,
@@ -442,8 +435,24 @@ def _merge(spec: Spec) -> dict[str, object]:
         raise ChildFailure("envelope_invalid") from None
     if not envelope.partial or envelope.ocr_execution is not None:
         raise ChildFailure("envelope_invalid")
-    if envelope.producer != _producer(parser):
+    if envelope.producer != producer:
         raise ChildFailure("parser_mismatch")
+    return envelope
+
+
+def _merge(spec: Spec) -> dict[str, object]:
+    from doctools_m8.pdf import PdfiumParser
+
+    partial_name, ocr_name, receipt_name = MERGE_INPUTS
+    receipt = _receipt(receipt_name)
+    ocr = _ocr_result(ocr_name, spec.caps, receipt.result_sha256)
+    source_sha256 = receipt.input_sha256
+    parser = PdfiumParser()
+    parse_rev = parse_revision(
+        source_sha256, parser.name, parser.version, parser.config
+    )
+    identity = _identity(spec, source_sha256, parse_rev)
+    envelope = _read_partial(spec, partial_name, identity, _producer(parser))
     merged, filled = _apply_ocr(envelope.document, ocr)
     execution = OcrExecution(
         profile_key=receipt.profile_key,

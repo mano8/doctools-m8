@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict
 
 from doctools_m8.sandbox import supervisor as supervisor_module
 from doctools_m8.sandbox.admission import Consumed
+from doctools_m8.sandbox.argv import child_argv
 from doctools_m8.sandbox.launch import ChildRun, ChildSpec, LaunchError, Streams
 from doctools_m8.sandbox.procs import Reaper
 from doctools_m8.sandbox.seccomp import export_bpf, install
@@ -36,8 +37,8 @@ from doctools_m8.sandbox.status import Runtime, Signer
 from doctools_m8.sandbox.supervisor import (
     CONTAINMENT_EXIT,
     ContainmentFailed,
+    Hooks,
     Supervisor,
-    _child_argv,
 )
 from tests.sandbox_support import (
     ME,
@@ -102,12 +103,14 @@ class Harness:
             me=ME,
             install_filter=INSTALL,
             work_root=str(work),
-            clock=clock,
-            launch=own_gid(launch),
-            audit=audit,
-            uid_busy=lambda uid: False,
-            drop_groups=False,
-            log=self.events.append,
+            hooks=Hooks(
+                clock=clock,
+                launch=own_gid(launch),
+                audit=audit,
+                uid_busy=lambda uid: False,
+                drop_groups=False,
+                log=self.events.append,
+            ),
         )
         monkeypatch.setattr(self.sup, "_allocate_uid", os.getuid)
 
@@ -246,13 +249,13 @@ def test_the_ffprobe_argv_pins_the_demuxer_and_protocol() -> None:
 
     body = manifest(kind="ffprobe", inputs=("in.mp4",))
     parsed = JobManifest.model_validate(_tuples(body))
-    argv = _child_argv(parsed, config.ceilings, config)
+    argv = child_argv(parsed, config.ceilings, config)
     assert argv[0] == "/usr/bin/ffprobe" and argv[-1] == "file:../in/in.mp4"
     assert argv[argv.index("-protocol_whitelist") + 1] == "file"
     assert argv[argv.index("-f") + 1] == argv[argv.index("-format_whitelist") + 1]
     assert argv[argv.index("-o") + 1] == "ffprobe.json"
     with pytest.raises(LaunchError, match="pinned"):  # never reached: unavailable
-        _child_argv(parsed, config.ceilings, settings())
+        child_argv(parsed, config.ceilings, settings())
 
 
 # -- ends without a child --------------------------------------------------------
@@ -542,6 +545,12 @@ def test_an_entry_older_than_the_retention_is_never_claimed(
 # -- attempt uids --------------------------------------------------------------------
 
 
+def test_the_default_uid_probe_scans_proc() -> None:
+    hooks = Hooks()
+    assert hooks.uid_busy(os.getuid())  # this very process
+    assert not hooks.uid_busy(2_000_000_000)
+
+
 def test_attempt_uids_rotate_and_skip_busy_ones(tmp_path: Path) -> None:
     config = settings(uid_base=300_000, uid_count=3)
     volume(tmp_path, config)
@@ -553,7 +562,7 @@ def test_attempt_uids_rotate_and_skip_busy_ones(tmp_path: Path) -> None:
         me=ME,
         install_filter=INSTALL,
         work_root=str(tmp_path),
-        uid_busy=lambda uid: uid in busy,
+        hooks=Hooks(uid_busy=lambda uid: uid in busy),
     )
     try:
         assert sup._next_uid in config.attempt_ids

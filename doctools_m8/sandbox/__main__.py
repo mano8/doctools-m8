@@ -14,7 +14,12 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - annotations only
+    from doctools_m8.sandbox.settings import SandboxSettings
+    from doctools_m8.sandbox.status import Signer
 
 __all__ = ["keygen", "main", "start"]
 
@@ -39,17 +44,10 @@ def keygen(path: str) -> dict[str, str]:
     return {"kid": derive_kid(public_key), "public_key": encode_public_key(public_key)}
 
 
-def start(env: Mapping[str, str], *, work_root: str = "/work") -> int:
-    """Assert, provision and serve; the process exit code."""
-    from doctools_m8 import __version__
-    from doctools_m8.pdf import pdfium_versions
+def _asserted(settings: SandboxSettings, work_root: str) -> Callable[[], None]:
+    """Every start-up assertion (§5.1, media D-25); the self-tested filter."""
     from doctools_m8.sandbox import seccomp, startup
-    from doctools_m8.sandbox.layout import Identity, provision
-    from doctools_m8.sandbox.settings import load_settings
-    from doctools_m8.sandbox.status import Runtime, Signer, build_manifest_sha256
-    from doctools_m8.sandbox.supervisor import Supervisor
 
-    settings = load_settings(env)
     startup.prepare_process()
     startup.assert_capabilities()
     startup.assert_mounts(settings, work_root)
@@ -57,10 +55,49 @@ def start(env: Mapping[str, str], *, work_root: str = "/work") -> int:
     architecture = seccomp.native_architecture()
     install = seccomp.install(seccomp.export_bpf(architecture))
     startup.seccomp_self_test(install, architecture)
-    parser_versions = dict(pdfium_versions())
+    return install
+
+
+def _parser_versions(settings: SandboxSettings) -> dict[str, str]:
+    """The parser versions the status attests; a pinned ``ffprobe`` is checked."""
+    from doctools_m8.pdf import pdfium_versions
+    from doctools_m8.sandbox import startup
+
+    versions = dict(pdfium_versions())
     if settings.ffprobe_path is not None and settings.ffprobe_sha256 is not None:
         startup.check_ffprobe(settings.ffprobe_path, settings.ffprobe_sha256)
-        parser_versions["ffprobe"] = f"sha256:{settings.ffprobe_sha256}"
+        versions["ffprobe"] = f"sha256:{settings.ffprobe_sha256}"
+    return versions
+
+
+def _announce(signer: Signer, settings: SandboxSettings) -> None:
+    """The ``started`` line: the ``kid`` and public key brokers verify with."""
+    from ai_sdk_m8.signed import encode_public_key
+
+    from doctools_m8.sandbox import seccomp
+
+    event = {
+        "event": "started",
+        "kid": signer.kid,
+        "public_key": encode_public_key(signer.public_key),
+        "brokers": [broker.name for broker in settings.brokers],
+        "seccomp": seccomp.libseccomp_version(),
+    }
+    print(json.dumps(event, sort_keys=True), flush=True)
+
+
+def start(env: Mapping[str, str], *, work_root: str = "/work") -> int:
+    """Assert, provision and serve; the process exit code."""
+    from doctools_m8 import __version__
+    from doctools_m8.sandbox import startup
+    from doctools_m8.sandbox.layout import Identity, provision
+    from doctools_m8.sandbox.settings import load_settings
+    from doctools_m8.sandbox.status import Runtime, Signer, build_manifest_sha256
+    from doctools_m8.sandbox.supervisor import Supervisor
+
+    settings = load_settings(env)
+    install = _asserted(settings, work_root)
+    parser_versions = _parser_versions(settings)
     me = Identity(os.getuid(), os.getgid())
     for broker in settings.brokers:
         provision(work_root, broker, me)
@@ -74,21 +111,7 @@ def start(env: Mapping[str, str], *, work_root: str = "/work") -> int:
         declared_image_ref=settings.declared_image_ref or None,
         build_manifest_sha256=build_manifest_sha256(settings.build_manifest_file),
     )
-    from ai_sdk_m8.signed import encode_public_key
-
-    print(
-        json.dumps(
-            {
-                "event": "started",
-                "kid": signer.kid,
-                "public_key": encode_public_key(signer.public_key),
-                "brokers": [broker.name for broker in settings.brokers],
-                "seccomp": seccomp.libseccomp_version(),
-            },
-            sort_keys=True,
-        ),
-        flush=True,
-    )
+    _announce(signer, settings)
     supervisor = Supervisor(
         settings,
         signer=signer,

@@ -165,6 +165,33 @@ def _tmpfs_ok(mount: Mount, lstat: Callable[[str], os.stat_result]) -> bool:
     )
 
 
+def _holds_nothing(mount: Mount, lstat: Callable[[str], os.stat_result]) -> bool:
+    """A mount no child can leave anything on: read-only, storeless, or a root tmpfs."""
+    if not mount.writable or mount.fstype in _STORELESS:
+        return True
+    return mount.fstype == "tmpfs" and _tmpfs_ok(mount, lstat)
+
+
+def _admitted(
+    mount: Mount, volumes: set[str], lstat: Callable[[str], os.stat_result]
+) -> bool:
+    """Refuse a mount the allowlist does not admit; whether it is a broker volume."""
+    point = mount.mount_point
+    if mount.fstype == "mqueue" or point == _SHM:
+        raise StartupError(f"{point}: no /dev/shm and no mqueue mount may exist")
+    if point == "/":
+        if mount.writable:
+            raise StartupError("/ must be mounted read-only")
+        return False
+    if point in volumes:
+        if not mount.writable:
+            raise StartupError(f"{point}: a broker volume must be writable")
+        return True
+    if _holds_nothing(mount, lstat):
+        return False
+    raise StartupError(f"{point}: writable {mount.fstype} mount not allowlisted")
+
+
 def assert_mounts(
     settings: SandboxSettings,
     work_root: str = "/work",
@@ -175,25 +202,7 @@ def assert_mounts(
     with open(mountinfo_path, encoding="utf-8", errors="surrogateescape") as handle:
         mounts = parse_mountinfo(handle.read())
     volumes = {os.path.join(work_root, broker.name) for broker in settings.brokers}
-    seen: set[str] = set()
-    for mount in mounts:
-        point = mount.mount_point
-        if mount.fstype == "mqueue" or point == _SHM:
-            raise StartupError(f"{point}: no /dev/shm and no mqueue mount may exist")
-        if point == "/":
-            if mount.writable:
-                raise StartupError("/ must be mounted read-only")
-            continue
-        if point in volumes:
-            if not mount.writable:
-                raise StartupError(f"{point}: a broker volume must be writable")
-            seen.add(point)
-            continue
-        if not mount.writable or mount.fstype in _STORELESS:
-            continue
-        if mount.fstype == "tmpfs" and _tmpfs_ok(mount, lstat):
-            continue
-        raise StartupError(f"{point}: writable {mount.fstype} mount not allowlisted")
+    seen = {m.mount_point for m in mounts if _admitted(m, volumes, lstat)}
     missing = sorted(volumes - seen)
     if missing:
         raise StartupError(f"broker volumes are not mounts: {', '.join(missing)}")
@@ -264,19 +273,24 @@ def assert_volumes(
     """Type, size and pairwise isolation of every broker volume (§5.1)."""
     volumes = [_measure(b, work_root, statfs_type, device) for b in settings.brokers]
     for first, second in itertools.combinations(volumes, 2):
-        if first.device != second.device:
-            continue
-        if first.fstype != "xfs":
-            raise StartupError(
-                f"{first.path} and {second.path} share one {first.fstype} filesystem"
-            )
-        ids = [project(volume.path) for volume in (first, second)]
-        (one, inherit_one), (two, inherit_two) = ids
-        if not (one and two and one != two and inherit_one and inherit_two):
-            raise StartupError(
-                f"{first.path} and {second.path} share one XFS filesystem "
-                "without distinct inheriting project ids"
-            )
+        if first.device == second.device:
+            _assert_projects(first, second, project)
+
+
+def _assert_projects(
+    first: _Volume, second: _Volume, project: Callable[[str], tuple[int, bool]]
+) -> None:
+    """Two volumes on one filesystem: XFS with distinct, inheriting project ids."""
+    if first.fstype != "xfs":
+        raise StartupError(
+            f"{first.path} and {second.path} share one {first.fstype} filesystem"
+        )
+    (one, inherit_one), (two, inherit_two) = (project(first.path), project(second.path))
+    if not (one and two and one != two and inherit_one and inherit_two):
+        raise StartupError(
+            f"{first.path} and {second.path} share one XFS filesystem "
+            "without distinct inheriting project ids"
+        )
 
 
 # -- lock self-test ------------------------------------------------------------

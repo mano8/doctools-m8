@@ -19,10 +19,12 @@ import pytest
 from doctools_m8.sandbox import admission, fsutil
 from doctools_m8.sandbox.admission import (
     Admitted,
+    Admitter,
     ClaimRecord,
     Consumed,
     Contended,
     Refused,
+    Request,
     Reservation,
     admit,
     ceiling_reservation,
@@ -71,17 +73,8 @@ def run(
     now: int = NOW,
     lease: int = 60,
 ) -> Admitted | Refused | Contended | Consumed:
-    return admit(
-        volume_fd,
-        config.brokers[0],
-        entry,
-        reservation,
-        lease,
-        config,
-        ME,
-        "a" * 32,
-        lambda: now,
-    )
+    admitter = Admitter(config.brokers[0], config, ME, "a" * 32, lambda: now)
+    return admit(volume_fd, admitter, Request(entry, reservation, lease))
 
 
 def state(tmp_path: Path) -> dict[str, Any]:
@@ -350,17 +343,8 @@ def _racer(work: str, ids: list[str], parent: str, results: Any) -> None:
         body = manifest(parent_id=parent, invocation_id=invocation_id)
         entry = decode_manifest(json.dumps(body).encode(), parent, invocation_id)
         while True:
-            outcome = admit(
-                fd,
-                config.brokers[0],
-                entry,
-                TINY,
-                60,
-                config,
-                ME,
-                "e" * 32,
-                lambda: NOW,
-            )
+            admitter = Admitter(config.brokers[0], config, ME, "e" * 32, lambda: NOW)
+            outcome = admit(fd, admitter, Request(entry, TINY, 60))
             if not isinstance(outcome, Contended):
                 break
         results.put((invocation_id, type(outcome).__name__))
@@ -396,3 +380,14 @@ def test_racing_supervisors_hold_the_limits_exactly(
     assert len(admitted) == 3
     assert sorted(os.listdir(tmp_path / "alpha" / ".claims")) == sorted(admitted)
     assert all(kind in ("Admitted", "Refused") for _, kind in outcomes)
+
+
+def test_a_parent_that_does_not_validate_counts_for_no_parent(
+    volume_fd: int, config: SandboxSettings
+) -> None:
+    body = manifest()
+    body["parent"]["attempt"] = 0
+    entry = decode_manifest(json.dumps(body).encode(), "run-1", body["invocation_id"])
+    assert isinstance(entry, Keyed)
+    assert entry.parent is None and entry.manifest is None
+    assert isinstance(run(volume_fd, config, entry), Admitted)

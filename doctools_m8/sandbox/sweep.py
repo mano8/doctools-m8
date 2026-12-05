@@ -141,6 +141,24 @@ def sweep(
     views = {view.invocation_id: view for view in read_claims(fds.claims)}
     for tree in _TREES:
         _sweep_tree(fds, tree, views, settings, me, now, report)
+    _sweep_claims(fds, views, settings, me, now, report)
+    for name in list_dir(fds.admission):
+        if name.startswith(TEMP_PREFIX) and _age_ok(
+            fds.admission, name, LEASE_GRACE_SECONDS, now
+        ):
+            remove_entry(fds.admission, name, me.supervisor_uid, me.supervisor_gid)
+            report.removed["temporaries"].append(f"admission/{name}")
+    return report
+
+
+def _sweep_claims(  # one pass over .claims: temporaries, then tombstones
+    fds: VolumeFds,
+    views: dict[str, ClaimView],
+    settings: SandboxSettings,
+    me: Identity,
+    now: float,
+    report: SweepReport,
+) -> None:
     for name in list_dir(fds.claims):
         if name.startswith(TEMP_PREFIX):
             if _age_ok(fds.claims, name, LEASE_GRACE_SECONDS, now):
@@ -154,10 +172,3 @@ def sweep(
             continue
         if remove_entry(fds.claims, name, me.supervisor_uid, me.supervisor_gid):
             report.removed["claims"].append(name)
-    for name in list_dir(fds.admission):
-        if name.startswith(TEMP_PREFIX) and _age_ok(
-            fds.admission, name, LEASE_GRACE_SECONDS, now
-        ):
-            remove_entry(fds.admission, name, me.supervisor_uid, me.supervisor_gid)
-            report.removed["temporaries"].append(f"admission/{name}")
-    return report

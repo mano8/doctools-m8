@@ -320,7 +320,7 @@ def remove_entry(parent_fd: int, name: str, uid: int, gid: int) -> bool:
     fd = open_dir(parent_fd, name)
     try:
         os.fchown(fd, uid, gid)
-        os.fchmod(fd, 0o700)
+        os.fchmod(fd, 0o700)  # nosemgrep - owner-only, so the tree can be emptied
         for child in list_dir(fd):
             remove_entry(fd, child, uid, gid)
     finally:

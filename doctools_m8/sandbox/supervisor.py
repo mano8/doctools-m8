@@ -34,21 +34,23 @@ import os
 import re
 import secrets
 import signal
-import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, NoReturn
 
 from doctools_m8.sandbox import _child
 from doctools_m8.sandbox.admission import (
     Admitted,
+    Admitter,
     Contended,
     Refused,
+    Request,
     admit,
     ceiling_reservation,
     reservation_for,
 )
+from doctools_m8.sandbox.argv import child_argv
 from doctools_m8.sandbox.custody import (
     CustodyError,
     FileDigest,
@@ -80,7 +82,6 @@ from doctools_m8.sandbox.layout import (
     volume_path,
 )
 from doctools_m8.sandbox.manifest import (
-    FFPROBE_EXTENSIONS,
     ID_PATTERN,
     MANIFEST_NAME,
     UUID4,
@@ -100,7 +101,7 @@ from doctools_m8.sandbox.status import (
 from doctools_m8.sandbox.statuses import OUTPUT_NAMES, REQUIRED_OUTPUTS, Status
 from doctools_m8.sandbox.sweep import VolumeFds, sweep
 
-__all__ = ["CONTAINMENT_EXIT", "ContainmentFailed", "Supervisor"]
+__all__ = ["CONTAINMENT_EXIT", "ContainmentFailed", "Hooks", "Supervisor"]
 
 CONTAINMENT_EXIT: Final = 70
 _UUID4: Final = re.compile(UUID4)
@@ -109,6 +110,28 @@ _IDLE_SECONDS: Final = 0.5
 
 class ContainmentFailed(RuntimeError):
     """An attempt could not be contained; the supervisor must exit."""
+
+
+def _log(event: dict[str, object]) -> None:
+    """One JSON line on stdout: supervisor events only, never child bytes."""
+    print(json.dumps(event, sort_keys=True), flush=True)
+
+
+def _uid_busy(uid: int) -> bool:
+    return bool(pids_of_uid(uid))
+
+
+@dataclass(frozen=True)
+class Hooks:
+    """The supervisor's seams onto the system; tests replace them."""
+
+    clock: Callable[[], float] = time.time
+    monotonic: Callable[[], float] = time.monotonic
+    launch: Callable[[ChildSpec, Reaper], ChildRun] = run_child
+    audit: Callable[[int], list[str]] = sysvipc_owned_by
+    uid_busy: Callable[[int], bool] = _uid_busy
+    drop_groups: bool = True
+    log: Callable[[dict[str, object]], None] = _log
 
 
 def open_volume(work_root: str, broker: BrokerConfig) -> VolumeFds:
@@ -134,49 +157,14 @@ class _Invocation:
     lease_until: int
 
 
-def _child_argv(
-    manifest: JobManifest, caps: Caps, settings: SandboxSettings
-) -> list[str]:
-    if manifest.kind == "ffprobe":
-        if settings.ffprobe_path is None:  # the caller ended it ``unavailable``
-            raise LaunchError("ffprobe has no pinned binary")
-        name = manifest.inputs[0]
-        demuxer = FFPROBE_EXTENSIONS[name.removeprefix("in.")]
-        return [
-            settings.ffprobe_path,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            demuxer,
-            "-f",
-            demuxer,
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            "-o",
-            "ffprobe.json",
-            f"file:../in/{name}",
-        ]
-    spec = _child.Spec(
-        kind=manifest.kind,
-        inputs=manifest.inputs,
-        caps=caps,
-        parent=manifest.parent,
-        envelope=manifest.envelope,
-        produced_at=manifest.produced_at,
-    )
-    return [
-        sys.executable,
-        "-I",
-        "-B",
-        "-m",
-        "doctools_m8.sandbox._child",
-        spec.model_dump_json(),
-    ]
+@dataclass
+class _Facts:
+    """What an invocation's status attests besides the invocation itself."""
+
+    caps: Caps | None = None
+    inputs: tuple[FileDigest, ...] = ()
+    outputs: tuple[FileDigest, ...] = ()
+    streams: Streams | None = None
 
 
 def _classify(run: ChildRun) -> Status:
@@ -201,27 +189,22 @@ class Supervisor:
         me: Identity,
         install_filter: Callable[[], None],
         work_root: str = "/work",
-        clock: Callable[[], float] = time.time,
-        monotonic: Callable[[], float] = time.monotonic,
-        launch: Callable[[ChildSpec, Reaper], ChildRun] = run_child,
-        audit: Callable[[int], list[str]] = sysvipc_owned_by,
-        uid_busy: Callable[[int], bool] = lambda uid: bool(pids_of_uid(uid)),
-        drop_groups: bool = True,
-        log: Callable[[dict[str, object]], None] | None = None,
+        hooks: Hooks | None = None,
     ) -> None:
+        hooks = hooks or Hooks()
         self.settings = settings
         self.signer = signer
         self.runtime = runtime
         self.me = me
         self.install_filter = install_filter
         self.work_root = work_root
-        self.clock = clock
-        self.monotonic = monotonic
-        self.launch = launch
-        self.audit = audit
-        self.uid_busy = uid_busy
-        self.drop_groups = drop_groups
-        self.log = log or _log
+        self.clock = hooks.clock
+        self.monotonic = hooks.monotonic
+        self.launch = hooks.launch
+        self.audit = hooks.audit
+        self.uid_busy = hooks.uid_busy
+        self.drop_groups = hooks.drop_groups
+        self.log = hooks.log
         self.replica_id = secrets.token_hex(16)
         self.reaper = Reaper()
         self.stopping = False
@@ -378,17 +361,8 @@ class Supervisor:
                 len(manifest.inputs), caps, self.settings, block
             )
             lease = manifest.lease_seconds
-        outcome = admit(
-            volume.root,
-            broker,
-            keyed,
-            reservation,
-            lease,
-            self.settings,
-            self.me,
-            self.replica_id,
-            self.clock,
-        )
+        admitter = Admitter(broker, self.settings, self.me, self.replica_id, self.clock)
+        outcome = admit(volume.root, admitter, Request(keyed, reservation, lease))
         if isinstance(outcome, (Contended, Refused)):
             if isinstance(outcome, Refused):
                 self.log(
@@ -429,20 +403,20 @@ class Supervisor:
         if manifest is None:
             return self.finish(invocation, "input_invalid")
         caps = manifest.requested_caps.clamp(self.settings.ceilings)
+        facts = _Facts(caps=caps)
         if manifest.parent.type not in invocation.broker.parent_types:
-            return self.finish(invocation, "input_invalid", caps=caps)
+            return self.finish(invocation, "input_invalid", facts)
         if manifest.kind == "ffprobe" and not self.settings.ffprobe_enabled:
-            return self.finish(invocation, "unavailable", caps=caps)
-        inputs: tuple[FileDigest, ...] = ()
+            return self.finish(invocation, "unavailable", facts)
         tree: PrivateTree | None = None
         try:
             tree = create_tree(invocation.volume.exec, keyed.invocation_id, self.me)
-            inputs = copy_inputs(
+            facts.inputs = copy_inputs(
                 entry_fd, tree, manifest.inputs, caps.max_input_bytes, self.me
             )
-            return self._run(invocation, manifest, caps, tree, inputs)
+            return self._run(invocation, manifest, caps, tree, facts)
         except CustodyError as exc:
-            status = self.finish(invocation, exc.status, caps=caps, inputs=inputs)
+            status = self.finish(invocation, exc.status, facts)
             if exc.status == "containment_failed":
                 raise ContainmentFailed(exc.detail) from None
             return status
@@ -451,19 +425,17 @@ class Supervisor:
                 tree.close()
                 discard_tree(invocation.volume.exec, keyed.invocation_id, self.me)
 
-    def _run(
+    def _spec(
         self,
         invocation: _Invocation,
         manifest: JobManifest,
         caps: Caps,
         tree: PrivateTree,
-        inputs: tuple[FileDigest, ...],
-    ) -> Status:
-        uid = self._allocate_uid()
-        hand_over(tree, uid, uid)
+        uid: int,
+    ) -> ChildSpec:
         remaining = invocation.lease_until - self.clock()
-        spec = ChildSpec(
-            argv=_child_argv(manifest, caps, self.settings),
+        return ChildSpec(
+            argv=child_argv(manifest, caps, self.settings),
             uid=uid,
             gid=uid,
             out_fd=tree.out_fd,
@@ -474,38 +446,56 @@ class Supervisor:
             kill_rounds=self.settings.kill_rounds,
             drop_groups=self.drop_groups,
         )
+
+    def _run(
+        self,
+        invocation: _Invocation,
+        manifest: JobManifest,
+        caps: Caps,
+        tree: PrivateTree,
+        facts: _Facts,
+    ) -> Status:
+        uid = self._allocate_uid()
+        hand_over(tree, uid, uid)
         try:
-            run = self.launch(spec, self.reaper)
+            run = self.launch(
+                self._spec(invocation, manifest, caps, tree, uid), self.reaper
+            )
         except LaunchError as exc:
             take_back(tree, self.me)
             self.log({"event": "launch_failed", "detail": str(exc)})
-            return self.finish(invocation, "failed", caps=caps, inputs=inputs)
+            return self.finish(invocation, "failed", facts)
+        facts.streams = run.streams
         if not run.converged:
-            self.finish(
-                invocation,
-                "containment_failed",
-                caps=caps,
-                inputs=inputs,
-                streams=run.streams,
-            )
-            raise ContainmentFailed(f"uid {uid} did not converge")
+            self._uncontained(invocation, facts, f"uid {uid} did not converge")
         take_back(tree, self.me)
         findings = self.audit(uid)
         if findings:
-            self.finish(
-                invocation,
-                "containment_failed",
-                caps=caps,
-                inputs=inputs,
-                streams=run.streams,
+            self._uncontained(
+                invocation, facts, f"uid {uid} left IPC objects: {findings}"
             )
-            raise ContainmentFailed(f"uid {uid} left IPC objects: {findings}")
         status = _classify(run)
         if status == "killed":
             # Why it ended is the status; what it left is discarded unread.
-            return self.finish(
-                invocation, status, caps=caps, inputs=inputs, streams=run.streams
-            )
+            return self.finish(invocation, status, facts)
+        return self._publish(invocation, manifest, caps, tree, uid, status, facts)
+
+    def _uncontained(
+        self, invocation: _Invocation, facts: _Facts, detail: str
+    ) -> NoReturn:
+        self.finish(invocation, "containment_failed", facts)
+        raise ContainmentFailed(detail)
+
+    def _publish(
+        self,
+        invocation: _Invocation,
+        manifest: JobManifest,
+        caps: Caps,
+        tree: PrivateTree,
+        uid: int,
+        status: Status,
+        facts: _Facts,
+    ) -> Status:
         validation = validate_outputs(
             tree,
             uid,
@@ -515,50 +505,26 @@ class Supervisor:
             me=self.me,
         )
         names = {output.name for output in validation.outputs}
-        if validation.problems or (
-            status == "done" and not REQUIRED_OUTPUTS[manifest.kind] <= names
-        ):
-            return self.finish(
-                invocation,
-                "output_invalid",
-                caps=caps,
-                inputs=inputs,
-                streams=run.streams,
+        required = REQUIRED_OUTPUTS[manifest.kind]
+        if validation.problems or (status == "done" and not required <= names):
+            return self.finish(invocation, "output_invalid", facts)
+        if validation.outputs:
+            publish(
+                invocation.volume.out,
+                tree,
+                validation.outputs,
+                invocation.broker.gid,
+                self.me,
             )
-        if not validation.outputs:
-            return self.finish(
-                invocation, status, caps=caps, inputs=inputs, streams=run.streams
-            )
-        publish(
-            invocation.volume.out,
-            tree,
-            validation.outputs,
-            invocation.broker.gid,
-            self.me,
-        )
-        return self.finish(
-            invocation,
-            status,
-            outputs=validation.outputs,
-            caps=caps,
-            inputs=inputs,
-            streams=run.streams,
-        )
+            facts.outputs = validation.outputs
+        return self.finish(invocation, status, facts)
 
-    def finish(
-        self,
-        invocation: _Invocation,
-        status: Status,
-        *,
-        caps: Caps | None = None,
-        inputs: tuple[FileDigest, ...] = (),
-        outputs: tuple[FileDigest, ...] = (),
-        streams: Streams | None = None,
-    ) -> Status:
-        """Sign and write the status; on failure withdraw any published entry."""
+    def _record(
+        self, invocation: _Invocation, status: Status, facts: _Facts
+    ) -> StatusRecord:
         keyed = invocation.keyed
         manifest = keyed.manifest
-        record = StatusRecord(
+        return StatusRecord(
             kid=self.signer.kid,
             status=status,
             claim_token=invocation.claim_token,
@@ -566,43 +532,42 @@ class Supervisor:
             parent=keyed.parent,
             ordinal=manifest.ordinal if manifest else None,
             kind=manifest.kind if manifest else None,
-            caps=caps,
+            caps=facts.caps,
             envelope=manifest.envelope if manifest else None,
-            inputs=inputs,
-            outputs=outputs,
-            streams=streams,
+            inputs=facts.inputs,
+            outputs=facts.outputs,
+            streams=facts.streams,
             produced_at=manifest.produced_at if manifest else None,
             claimed_at=invocation.claimed_at,
             completed_at=int(self.clock()),
             runtime=self.runtime,
         )
+
+    def finish(
+        self, invocation: _Invocation, status: Status, facts: _Facts | None = None
+    ) -> Status:
+        """Sign and write the status; on failure withdraw any published entry."""
+        record = self._record(invocation, status, facts or _Facts())
         data = encode_status(self.signer.sign(record))
+        invocation_id = invocation.keyed.invocation_id
         broker = invocation.broker
         try:
             write_status(
-                invocation.volume.status, keyed.invocation_id, data, broker.gid, self.me
+                invocation.volume.status, invocation_id, data, broker.gid, self.me
             )
         except OSError as exc:
             # No status can reference an outbox entry: withdraw it (§5.1).
-            remove_entry(
-                invocation.volume.out,
-                keyed.invocation_id,
-                self.me.supervisor_uid,
-                self.me.supervisor_gid,
-            )
+            me = self.me
+            out = invocation.volume.out
+            remove_entry(out, invocation_id, me.supervisor_uid, me.supervisor_gid)
             self.log({"event": "status_unwritten", "detail": str(exc)})
             return "storage_exhausted"
         self.log(
             {
                 "event": "completed",
                 "broker": broker.name,
-                "invocation_id": keyed.invocation_id,
+                "invocation_id": invocation_id,
                 "status": status,
             }
         )
         return status
-
-
-def _log(event: dict[str, object]) -> None:
-    """One JSON line on stdout: supervisor events only, never child bytes."""
-    print(json.dumps(event, sort_keys=True), flush=True)

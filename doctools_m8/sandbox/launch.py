@@ -19,6 +19,7 @@ change afterwards.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import resource
 import selectors
@@ -143,6 +144,29 @@ def _preexec(spec: ChildSpec) -> Callable[[], None]:
     return setup
 
 
+@dataclass
+class _Tally:
+    entries: int = 0
+    bytes: int = 0
+
+
+def _tally_dir(fd: int, tally: _Tally, max_entries: int, stack: list[int]) -> None:
+    """Count one directory into ``tally``; queue its subdirectories on ``stack``."""
+    for name in list_dir(fd):
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        tally.entries += 1
+        if not stat.S_ISDIR(info.st_mode):
+            tally.bytes += info.st_size
+        if tally.entries > max_entries:
+            return
+        if stat.S_ISDIR(info.st_mode):
+            with contextlib.suppress(OSError):
+                stack.append(open_dir(fd, name))
+
+
 def measure_outputs(out_fd: int, max_entries: int) -> tuple[int, int]:
     """
     ``(entries, bytes)`` below ``out/``, walked through its descriptor.
@@ -151,34 +175,17 @@ def measure_outputs(out_fd: int, max_entries: int) -> tuple[int, int]:
     volume); the walk stops once it has seen more than ``max_entries``.
     Entries that vanish during the walk are skipped.
     """
-    entries = 0
-    total = 0
+    tally = _Tally()
     stack = [os.dup(out_fd)]
-    while stack:
+    while stack and tally.entries <= max_entries:
         fd = stack.pop()
         try:
-            for name in list_dir(fd):
-                try:
-                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                entries += 1
-                if not stat.S_ISDIR(info.st_mode):
-                    total += info.st_size
-                if entries > max_entries:
-                    break
-                if stat.S_ISDIR(info.st_mode):
-                    try:
-                        stack.append(open_dir(fd, name))
-                    except OSError:
-                        continue
+            _tally_dir(fd, tally, max_entries, stack)
         finally:
             os.close(fd)
-        if entries > max_entries:
-            for remaining in stack:
-                os.close(remaining)
-            break
-    return entries, total
+    for remaining in stack:
+        os.close(remaining)
+    return tally.entries, tally.bytes
 
 
 @dataclass
