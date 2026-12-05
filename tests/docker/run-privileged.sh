@@ -19,8 +19,14 @@ D25=(
 docker build -q -f tests/docker/sandbox.Dockerfile -t "$IMAGE" . >/dev/null
 
 echo "== privileged suite"
+# Every writable mount is root-owned and not world-writable, as the start-up
+# allowlist demands; /work/alpha and /work/beta are two separate filesystems
+# (alpha too small for a ceiling reservation, beta large enough).
 docker run --rm "${D25[@]}" \
-  --tmpfs /tmp:rw,exec,mode=1777 \
+  --tmpfs /tmp:rw,exec,mode=755 \
+  --tmpfs /dev/mqueue:rw,nosuid,nodev,noexec,mode=755 \
+  --tmpfs /work/alpha:rw,nosuid,nodev,noexec,mode=711,size=8m \
+  --tmpfs /work/beta:rw,nosuid,nodev,noexec,mode=711,size=64m \
   -e DOCTOOLS_SANDBOX_PRIVILEGED=1 -e DOCTOOLS_REQUIRE_GOLDENS=1 \
   "$IMAGE" \
   python -m pytest -p no:cacheprovider --no-cov -q -rs \
