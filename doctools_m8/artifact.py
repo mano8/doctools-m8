@@ -7,12 +7,12 @@ comes from the caller (the producing invocation's manifest), never from a
 clock. Identical inputs yield byte-identical artifacts.
 
 **Reading** bounds everything before trusting anything (D-34, ``S-14``): the
-compressed bytes are counted and hashed while streaming; the gzip header and
-trailer are checked by this module; inflation runs through
-``zlib.decompressobj`` with ``max_length`` per call, so no call produces more
-than one bounded chunk, and a second gzip member is refused; decoding runs
-through :mod:`doctools_m8._jsonstream`, whose limits trip before the governed
-token is allocated. Only after the size and SHA-256 match is
+compressed bytes are counted and hashed while streaming; the gzip framing
+runs through :mod:`doctools_m8._gzipstream`, which checks the header and
+trailer, inflates with ``max_length`` per call, so no call produces more than
+one bounded chunk, and refuses a second gzip member; decoding runs through
+:mod:`doctools_m8._jsonstream`, whose limits trip before the governed token is
+allocated. Only after the size and SHA-256 match is
 ``schema_version`` checked, then the schema, then the declared counts against
 measured values, then the identity fields against the caller's expectation.
 Every failure raises :class:`ArtifactReadError` and no partial data is ever
@@ -21,11 +21,8 @@ returned.
 
 from __future__ import annotations
 
-import gzip
 import hashlib
-import struct
 import time
-import zlib
 from collections.abc import Callable, Iterable, Iterator
 from typing import IO, Annotated, Literal, NoReturn, Self
 
@@ -40,6 +37,7 @@ from pydantic import (
     model_validator,
 )
 
+from doctools_m8._gzipstream import GzipMember, GzipStreamError, write_member
 from doctools_m8._jcs import iter_canonical
 from doctools_m8._jsonstream import (
     DecoderLimits,
@@ -84,10 +82,6 @@ COMPRESSION_LEVEL = 6
 """The fixed gzip level of every artifact (part of the deterministic encoding)."""
 MAX_DOCUMENT_JSON_BYTES = 256 * 1024 * 1024
 """The default ceiling on an artifact's decompressed bytes."""
-
-_GZIP_HEADER = struct.Struct("<2sBBIBB")
-_GZIP_TRAILER = struct.Struct("<II")
-_WRITE_BUFFER = 64 * 1024
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Revision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
@@ -286,46 +280,6 @@ class ReaderLimits(_Model):
 # -- writing -------------------------------------------------------------------
 
 
-class _CountingSink:
-    """A write-only file object that hashes and counts what passes through."""
-
-    def __init__(self, fh: IO[bytes]) -> None:
-        self._fh = fh
-        self.size = 0
-        self.digest = hashlib.sha256()
-
-    def write(self, data: bytes) -> int:
-        self._fh.write(data)
-        self.digest.update(data)
-        self.size += len(data)
-        return len(data)
-
-    def flush(self) -> None:
-        self._fh.flush()
-
-
-def _write_gzip(pieces: Iterable[str], fh: IO[bytes]) -> _CountingSink:
-    sink = _CountingSink(fh)
-    with gzip.GzipFile(
-        filename="",
-        mode="wb",
-        compresslevel=COMPRESSION_LEVEL,
-        fileobj=sink,
-        mtime=0,
-    ) as stream:
-        buffer: list[str] = []
-        size = 0
-        for piece in pieces:
-            buffer.append(piece)
-            size += len(piece)
-            if size >= _WRITE_BUFFER:
-                stream.write("".join(buffer).encode("utf-8"))
-                buffer, size = [], 0
-        stream.write("".join(buffer).encode("utf-8"))
-    sink.flush()
-    return sink
-
-
 def write_envelope(
     document: ParsedDocument, fh: IO[bytes], *, header: EnvelopeHeader
 ) -> WrittenArtifact:
@@ -349,7 +303,9 @@ def write_envelope(
         ),
         document=document,
     )
-    sink = _write_gzip(iter_canonical(envelope.model_dump(mode="json")), fh)
+    sink = write_member(
+        iter_canonical(envelope.model_dump(mode="json")), fh, level=COMPRESSION_LEVEL
+    )
     return WrittenArtifact(
         size_bytes=sink.size,
         sha256=sink.digest.hexdigest(),
@@ -376,7 +332,7 @@ def write_chunks(
             yield from iter_canonical(value.model_dump(mode="json"))
             yield "\n"
 
-    sink = _write_gzip(lines(), fh)
+    sink = write_member(lines(), fh, level=COMPRESSION_LEVEL)
     return WrittenArtifact(
         size_bytes=sink.size,
         sha256=sink.digest.hexdigest(),
@@ -385,75 +341,6 @@ def write_chunks(
 
 
 # -- reading -------------------------------------------------------------------
-
-
-class _GzipMember:
-    """Inflate exactly one gzip member in bounded steps, checking header and trailer."""
-
-    def __init__(self, limits: ReaderLimits) -> None:
-        self._limits = limits
-        self._header = b""
-        self._inflater = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
-        self._trailer = b""
-        self._crc = 0
-        self.size = 0
-
-    def feed(self, data: bytes) -> Iterator[bytes]:
-        """Yield the decompressed pieces of ``data``, each at most ``chunk_bytes``."""
-        if len(self._header) < _GZIP_HEADER.size:
-            need = _GZIP_HEADER.size - len(self._header)
-            self._header += data[:need]
-            data = data[need:]
-            if len(self._header) == _GZIP_HEADER.size:
-                self._check_header()
-        if self._inflater.eof:
-            self._add_trailer(data)
-            return
-        yield from self._inflate(data)
-
-    def _check_header(self) -> None:
-        magic, method, flags, mtime, _, _ = _GZIP_HEADER.unpack(self._header)
-        if magic != b"\x1f\x8b" or method != 8:
-            raise ArtifactReadError("gzip_invalid", "not a gzip deflate stream")
-        if flags or mtime:
-            raise ArtifactReadError(
-                "gzip_invalid", "gzip header carries flags or a modification time"
-            )
-
-    def _inflate(self, data: bytes) -> Iterator[bytes]:
-        step = self._limits.chunk_bytes
-        while True:
-            try:
-                out = self._inflater.decompress(data, step)
-            except zlib.error as exc:
-                raise ArtifactReadError("gzip_invalid", "corrupt deflate data") from exc
-            if self.size + len(out) > self._limits.max_decompressed_bytes:
-                raise _limit("max_decompressed_bytes")
-            self.size += len(out)
-            self._crc = zlib.crc32(out, self._crc)
-            if out:
-                yield out
-            data = self._inflater.unconsumed_tail
-            if self._inflater.eof:
-                self._add_trailer(self._inflater.unused_data)
-                return
-            if not data and len(out) < step:
-                return
-
-    def _add_trailer(self, data: bytes) -> None:
-        self._trailer += data
-        if len(self._trailer) > _GZIP_TRAILER.size:
-            raise ArtifactReadError(
-                "multiple_members", "data follows the first gzip member"
-            )
-
-    def finish(self) -> None:
-        """Check that the member ended and its CRC-32 and length match."""
-        if not self._inflater.eof or len(self._trailer) != _GZIP_TRAILER.size:
-            raise ArtifactReadError("truncated", "the gzip member is incomplete")
-        crc, size = _GZIP_TRAILER.unpack(self._trailer)
-        if crc != self._crc or size != self.size & 0xFFFFFFFF:
-            raise ArtifactReadError("gzip_invalid", "gzip trailer mismatch")
 
 
 def _limit(name: str) -> ArtifactReadError:
@@ -511,7 +398,10 @@ def _decode(
         raise _limit("max_compressed_bytes")
     deadline = clock() + limits.max_seconds
     integrity = _Integrity(fh, expected_size, expected_sha256, limits.chunk_bytes)
-    member = _GzipMember(limits)
+    member = GzipMember(
+        chunk_bytes=limits.chunk_bytes,
+        max_decompressed_bytes=limits.max_decompressed_bytes,
+    )
     decoder = JsonStreamDecoder(
         decoder_limits, sequence=sequence, deadline=deadline, clock=clock
     )
@@ -522,7 +412,7 @@ def _decode(
                 values.extend(decoder.feed(piece))
         member.finish()
         values.extend(decoder.close())
-    except JsonStreamError as exc:
+    except (JsonStreamError, GzipStreamError) as exc:
         _fail_after_integrity(
             integrity, ArtifactReadError(exc.code, exc.detail, limit=exc.limit)
         )
