@@ -52,7 +52,8 @@ def test_extras_match_the_scaffold_contract() -> None:
     assert extras["sandbox"] == sdk
     assert "pyseccomp==0.1.2" in extras["test"]
     assert extras["provenance"] == sdk
-    assert extras["docling"] == []
+    # T65: an exact Docling pin (the pinned models' layout depends on it).
+    assert extras["docling"] == ["docling==2.156.0", "pypdfium2>=4"]
 
 
 CORE_MODULES = (

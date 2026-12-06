@@ -1,0 +1,9 @@
+# Coverage of the Docling suite (CI job `docling`): the [docling] extra's
+# parser, measured in its own image. The core suite omits this module.
+[run]
+source = doctools_m8
+
+[report]
+include = */doctools_m8/docling.py
+fail_under = 100
+show_missing = true
