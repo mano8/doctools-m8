@@ -69,6 +69,28 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   no model files. `name`, `version`, `tokenizer_version` and `config` are the
   chunker inputs of `chunk_revision`; `max_chunks` is a limit, not part of
   `config`.
+- `doctools_m8.extraction` — metadata extraction planning and validation.
+  `check_extraction_schema(schema)` accepts only the D-18 dialect: an object
+  root whose properties are `string`, `number`, `integer`, `boolean` or an
+  `array` of `string`, with `enum`, `required`, `minimum`/`maximum`,
+  `minLength`/`maxLength`, `format` (`date`, `date-time`, `uri`) and
+  `description`; no `pattern`, `$ref` or combinator; at most 200 properties
+  and 64 KiB. `plan_extraction(document, schema, profile_key=…,
+  schema_name=…)` returns an `ExtractionPlan` whose `request_fields()` build
+  `ai_sdk_m8`'s `StructuredOutputRequest`. Its `input` is a JCS JSON object:
+  the fixed `TASK` text and the document's non-empty blocks in reading order
+  as `document.excerpts`, up to `ExtractionLimits.max_input_chars` and
+  `max_excerpts` (the block that does not fit is cut and the selection
+  stops). Document text is only ever a JSON string value there, never part
+  of the instruction. `validate_extraction(result, schema, excerpts=…)`
+  checks the gateway's output again: a missing required field, a wrong type,
+  an enum, bound, length or format violation, or an output over the limits
+  raises `ExtractionError` (`result_rejected`); a field the schema does not
+  declare is dropped and counted (`ExtractionValidation.dropped_fields`).
+  Each kept field's `Provenance` (source `extractor`) names the excerpts
+  that contain the value verbatim, with the value as `quote`, or every
+  excerpt sent when it is not found verbatim. The core makes no
+  structured-output call.
 
 ## Parsers
 

@@ -64,6 +64,7 @@ CORE_MODULES = (
     "doctools_m8.artifact",
     "doctools_m8.chunking",
     "doctools_m8.docling_models",
+    "doctools_m8.extraction",
     "doctools_m8.models",
     "doctools_m8.ocr",
     "doctools_m8.protocols",
