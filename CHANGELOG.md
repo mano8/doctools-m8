@@ -25,6 +25,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or more than `max_chunks` chunks, raises `ChunkingError` (`token_cap`,
   `chunk_cap`) instead of truncating. `EstimatingTokenizer` is the default
   tokenizer: deterministic, conservative and with no model files.
+- `doctools_m8.extraction` (core, `T52`): `check_extraction_schema` (the D-18
+  dialect, refused `schema_refused`), `plan_extraction(document, schema, *,
+  profile_key, schema_name) -> ExtractionPlan` (bounded, deterministic excerpt
+  selection; `request_fields()` are `ai_sdk_m8`'s `StructuredOutputRequest`
+  fields; document text is only JSON data in `input`, beside the constant
+  `TASK`) and `validate_extraction(result, schema, *, excerpts) ->
+  ExtractionValidation` (D-17: wrong types, enum, bound, length and format
+  violations raise `ExtractionError` `result_rejected`; undeclared fields are
+  dropped and counted; per-field `Provenance` with source `extractor`).
+  `ExtractionLimits` bounds the input, the excerpts, the schema and the output.
 - `doctools_m8.protocols.Tokenizer`: the pluggable tokenizer protocol
   (`version`, `count(text)`, monotone over prefixes).
 - The `[docling]` extra (`T65`): `doctools_m8.docling.DoclingParser`, an
