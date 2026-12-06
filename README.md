@@ -67,6 +67,71 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
 Limits are not part of a parser's `config`, so `parse_revision` can be
 computed before parsing.
 
+## Docling extra
+
+`doctools_m8.docling` (extra `docling`, optional and not deployed) provides
+`DoclingParser`, a structural PDF parser behind the same `DocumentParser`
+protocol. It runs Docling's layout and TableFormer models without OCR, which
+stays a gateway capability. Its blocks carry the structure Docling detected
+(`heading`, `list`, `table` as a Markdown table, `code`, `caption`), which
+gives the chunker richer kinds than the text-layer parser's `text`. It never
+drops text-layer text on a model's guess: page headers and footers, and text
+inside a region the layout model called a picture, are kept as `text` blocks.
+Pages with no text keep no blocks, so the OCR planner selects them as it does
+for `PdfiumParser`.
+
+- **Format fence.** It parses `application/pdf` only. Every other declared
+  media type, and any input whose bytes are not a PDF (a DOCX, XLSX or PPTX
+  container included), raises `DoclingError` `unsupported_format` before
+  Docling or PDFium reads it. Plain text, CSV and JSON stay with
+  `PlainTextParser`. A new format needs an approved scope change that brings
+  its own bounds and hostile-input tests.
+- **Pinned models.** `doctools_m8/docling_models.lock.json` pins every model
+  file Docling may load by Hugging Face repository, commit, size and SHA-256.
+  The image fetches them at build time and verifies them. The parser verifies
+  the tree again before and after loading it: a missing, altered, extra,
+  linked or non-regular file raises `model_integrity` before any document is
+  parsed.
+- **Offline.** The parser refuses to start (`not_offline`) unless
+  `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` are in effect. It builds
+  Docling with remote services and external plugins disabled.
+- **Identity.** `config` (and so `parse_revision`) records the pipeline
+  settings, every model digest, and the versions of Docling, torch, PDFium
+  and the other native libraries. It never records a path.
+  `python -m doctools_m8.docling config MODELS_ROOT` prints it.
+
+No sandbox kind selects this parser yet. The C-19 `v: 1` manifest has no
+parser field, and adding one needs a recorded C-19 amendment.
+
+### Worker image target
+
+`docker/docling.Dockerfile` builds the separate image:
+
+```bash
+docker build -f docker/docling.Dockerfile --target worker -t doctools-docling .
+```
+
+It installs `requirements/docling.txt` with `--require-hashes` (CPython 3.12,
+x86_64, CPU-only torch), fetches the pinned models into
+`/opt/doctools-m8/docling-models` and writes
+`/etc/doctools-m8/build-manifest.json`, which lists the base image, the
+lock's hash, every package and every model digest.
+
+Measured in the worker image, on CPU (x86_64), parsing a three-page PDF:
+
+| Measure | Value |
+| --- | --- |
+| Image | 3.4 GB on disk, 957 MB compressed (1.9 GB of Python packages, mostly torch, and 367 MiB of models) |
+| Resident memory | about 1.26 GiB at peak |
+| Address space | about 2.7 GiB at peak. Loading the models fails under the sandbox's default `memory_bytes` of 2 GiB (an address-space limit) and succeeds at 4 GiB |
+| Threads | 15 at peak with the image's `OMP_NUM_THREADS=1`, 26 without it. The sandbox's default `nproc` is 16 |
+| Model load | 3 to 5 s, once per parser (up to 14 s with a cold page cache) |
+| Parse | about 4.6 s for that document, on one torch thread |
+
+A deployment that runs it in the sandbox needs a `memory_bytes` ceiling of at
+least 4 GiB and an `nproc` ceiling of at least 32 for that kind, and keeps
+`OMP_NUM_THREADS=1`.
+
 ## Parser sandbox
 
 `doctools_m8.sandbox` (extra `sandbox`) is the supervisor of the C-19
@@ -157,11 +222,14 @@ pip install "doctools-m8[pdf]"
 pip install "doctools-m8[sandbox]"
 # the provenance verifier
 pip install "doctools-m8[provenance]"
+# the optional Docling parser (use the worker image: see "Docling extra")
+pip install "doctools-m8[docling]"
 ```
 
 The core package depends on Pydantic v2 only, and `media-service-m8` installs
 only the core. No network, database, credential or media dependency is
-carried anywhere in this package.
+carried anywhere in this package. The Docling models are fetched by the
+image build script, not by the package.
 
 ## Development
 
@@ -173,6 +241,10 @@ bandit -r doctools_m8 --severity-level medium
 pytest --cov-fail-under=100
 # the sandbox under real containment (Docker; root with the D-25 capabilities)
 tests/docker/run-privileged.sh
+# the Docling suite in its image, with networking disabled
+docker build -f docker/docling.Dockerfile --target test -t doctools-docling:test .
+docker run --rm --network none doctools-docling:test pytest -o addopts= \
+  tests/test_docling.py --cov --cov-config=tests/docker/docling.coveragerc
 ```
 
 The unprivileged suite runs the sandbox against the runner's own uid. The
