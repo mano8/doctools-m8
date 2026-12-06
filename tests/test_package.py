@@ -62,6 +62,7 @@ CORE_MODULES = (
     "doctools_m8._jcs",
     "doctools_m8._jsonstream",
     "doctools_m8.artifact",
+    "doctools_m8.chunking",
     "doctools_m8.docling_models",
     "doctools_m8.models",
     "doctools_m8.ocr",
