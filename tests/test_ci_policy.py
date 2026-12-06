@@ -198,3 +198,61 @@ def test_tracked_text_files_follow_template_rules() -> None:
         if path.name in {"AGENTS.md", "CLAUDE.md", "REPOSITORY_CONTEXT.md"}:
             continue
         assert not any(f in text for f in forbidden), path
+
+
+def test_built_wheel_ships_the_docling_model_lock(unpacked_wheel: Path) -> None:
+    """The parser verifies against package data; the fetch script stays out."""
+    lock = "docling_models.lock.json"
+    shipped = unpacked_wheel / "doctools_m8" / lock
+    assert shipped.read_bytes() == (ROOT / "doctools_m8" / lock).read_bytes()
+    assert not list(unpacked_wheel.rglob("fetch_docling_models.py"))
+
+
+def _ci_jobs() -> dict[str, Any]:
+    jobs: dict[str, Any] = _load(WORKFLOWS / "CI.yaml")["jobs"]
+    return jobs
+
+
+def test_core_jobs_never_install_docling() -> None:
+    """Core CI is unchanged by T65: only the docling job builds the extra."""
+    for name, job in _ci_jobs().items():
+        if name == "docling":
+            continue
+        for step in job["steps"]:
+            assert "docling" not in step.get("run", ""), (name, step.get("name"))
+
+
+def test_docling_job_runs_offline_and_compares_two_builds() -> None:
+    """The suite runs with networking disabled; a no-cache rebuild must agree."""
+    runs = [step.get("run", "") for step in _ci_jobs()["docling"]["steps"]]
+    suite = next(run for run in runs if "tests/test_docling.py" in run)
+    assert "--network none" in suite
+    assert "--cov-config=tests/docker/docling.coveragerc" in suite
+    rebuild = next(run for run in runs if "cmp parser-config" in run)
+    assert "--no-cache" in rebuild
+    assert rebuild.count("--network none") == 1  # inside the loop, both tags
+
+
+def test_docling_image_is_hash_locked_pinned_and_offline() -> None:
+    """Base by digest, --require-hashes, models verified, offline at run time."""
+    text = (ROOT / "docker" / "docling.Dockerfile").read_text(encoding="utf-8")
+    assert re.search(
+        r"^ARG BASE_IMAGE=python:3\.12-slim@sha256:[0-9a-f]{64}$", text, re.M
+    )
+    assert "--require-hashes --no-deps" in text
+    assert "fetch_docling_models.py" in text
+    assert "docling_models verify" in text
+    for name in ("HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1"):
+        assert name in text
+    lock = (ROOT / "requirements" / "docling.txt").read_text(encoding="utf-8")
+    pins = re.findall(r"^([A-Za-z0-9._-]+)==(\S+) \\$", lock, re.M)
+    assert ("docling", "2.156.0") in pins
+    versions = dict(pins)
+    assert versions["torch"].endswith("+cpu")
+    assert versions["torchvision"].endswith("+cpu")
+    # Every pin carries a hash.
+    assert (
+        len(pins)
+        == lock.count("==")
+        == len(re.findall(r"^\S+==\S+ \\\n    --hash=sha256:", lock, re.M))
+    )

@@ -1,0 +1,30 @@
+# Input of requirements/docling.txt, the hash-locked install of the [docling]
+# worker image (T65). Not a package: it only names the lock's roots and sends
+# torch and torchvision to the CPU-only PyTorch index (explicit, so no other
+# package can resolve from it). Regenerate from the repository root with:
+#
+#   uv pip compile requirements/docling/pyproject.toml --generate-hashes \
+#     --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+#     --emit-index-annotation --no-header -o requirements/docling.txt
+#
+# then keep the header comment of requirements/docling.txt.
+[project]
+name = "doctools-docling-lock"
+version = "0"
+requires-python = ">=3.12"
+dependencies = [
+    "docling==2.156.0",
+    "pydantic>=2",
+    "pypdfium2>=4",
+    "torch",
+    "torchvision",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

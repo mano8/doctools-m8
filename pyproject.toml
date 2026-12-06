@@ -37,8 +37,10 @@ sandbox = ["ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0"]
 # T42a's provenance verifier: the same signed-object implementation and the
 # OcrReceiptPayload model of the gateway receipt it verifies.
 provenance = ["ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0"]
-# Optional Docling parser (placeholder until T65).
-docling = []
+# T65's optional structural PDF parser, never installed by a fleet stack. The
+# exact pin matches the pinned models' on-disk layout; the worker image installs
+# requirements/docling.txt (hash-locked, CPU-only torch) with --require-hashes.
+docling = ["docling==2.156.0", "pypdfium2>=4"]
 # pyseccomp regenerates the pinned seccomp programs for comparison (exact pin;
 # the test image installs requirements/sandbox.txt with --require-hashes).
 test = ["pytest>=8.0", "pytest-cov>=6.0", "coverage>=7.0", "hypothesis>=6.100",
@@ -83,6 +85,18 @@ strict = true
 # It ships no type information; every call site is wrapped and tested.
 module = ["pypdfium2", "pypdfium2.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The [docling] extra is not installed by the core typecheck job; the docling
+# CI job type-checks doctools_m8.docling against the installed, typed Docling.
+module = ["docling", "docling.*", "docling_core", "docling_core.*",
+          "huggingface_hub", "huggingface_hub.*"]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+# The [docling] extra's parser is measured by its own suite in the Docling image
+# (CI job `docling`, tests/docker/docling.coveragerc), not by the core suite.
+omit = ["doctools_m8/docling.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

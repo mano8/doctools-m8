@@ -148,3 +148,38 @@ jobs:
 
       - name: Privileged suites, start-up smoke and deployment scenarios
         run: tests/docker/run-privileged.sh
+
+  docling:
+    # The optional [docling] extra (T65) in its own image, never in the jobs
+    # above: the hash-locked install (CPU torch), the pinned models fetched and
+    # verified at build, then the Docling suite and its type check with
+    # networking disabled. A second build from the same locks, without the
+    # cache, must yield the same parser_config.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the Docling image (models fetched and verified at build)
+        run: docker build -f docker/docling.Dockerfile --target test -t doctools-docling:test .
+
+      - name: Docling suite and type check, networking disabled
+        run: |
+          docker run --rm --network none doctools-docling:test sh -c '
+            mypy doctools_m8/docling.py doctools_m8/docling_models.py &&
+            pytest -p no:cacheprovider -o addopts= tests/test_docling.py \
+              --cov --cov-config=tests/docker/docling.coveragerc --cov-report=term-missing'
+
+      - name: Two builds from the same locks have the same parser_config
+        run: |
+          docker build -f docker/docling.Dockerfile --target worker -t doctools-docling:first .
+          docker build --no-cache -f docker/docling.Dockerfile --target worker -t doctools-docling:second .
+          for tag in first second; do
+            docker run --rm --network none "doctools-docling:$tag" \
+              python -I -m doctools_m8.docling config /opt/doctools-m8/docling-models \
+              > "parser-config-$tag.json"
+          done
+          cmp parser-config-first.json parser-config-second.json
+          cat parser-config-first.json
+
+      - name: Image size
+        run: docker image ls doctools-docling

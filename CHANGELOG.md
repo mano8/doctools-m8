@@ -15,9 +15,34 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in-place fill of the returned pages with `source="ocr"` blocks. An OCR
   page outside the plan raises `OcrMergeError` (`ocr_mismatch`), and
   `OcrPlan.missing` lists the planned pages that were not returned.
+- The `[docling]` extra (`T65`): `doctools_m8.docling.DoclingParser`, an
+  optional structural PDF parser over Docling's layout and TableFormer
+  models, with no OCR. Its blocks carry `heading`, `list`, `table`, `code` and
+  `caption` kinds. It parses `application/pdf` only: any other media type, and
+  any input whose bytes are not a PDF (DOCX, XLSX and PPTX included), raise
+  `DoclingError` `unsupported_format` before Docling or PDFium reads them.
+  It runs offline: it refuses to start unless `HF_HUB_OFFLINE=1` and
+  `TRANSFORMERS_OFFLINE=1` are set, and it loads no external plugin. Its
+  `config` records the model digests and the Docling and native-library
+  versions. No sandbox kind selects it yet: that needs a C-19 manifest field.
+- `doctools_m8.docling_models` (core, no Docling and no network code): the
+  shipped `docling_models.lock.json`, which pins every model file by commit
+  revision, size and SHA-256. `verify_models` requires the model tree to be
+  exactly those files before Docling loads them, and `build_manifest` writes
+  the image's build manifest.
+- `docker/docling.Dockerfile`: the separate `[docling]` worker image target.
+  It installs the hash-locked `requirements/docling.txt` (CPU-only torch),
+  fetches and verifies the pinned models at build time
+  (`docker/fetch_docling_models.py`), and writes
+  `/etc/doctools-m8/build-manifest.json`. A new `docling` CI job runs the
+  Docling suite with networking disabled and checks that two builds yield the
+  same `parser_config`.
 
 ### Changed
 
+- The `docling` extra, an empty placeholder until now, depends on
+  `docling==2.156.0` and `pypdfium2>=4`. The core and the other extras are
+  unchanged.
 - The sandbox `parse` and `merge` jobs run the `OcrPlanner`. Their outputs
   are unchanged, byte for byte.
 - `split_blocks` moves to the core (`doctools_m8._blocks`), so the merge

@@ -52,7 +52,8 @@ def test_extras_match_the_scaffold_contract() -> None:
     assert extras["sandbox"] == sdk
     assert "pyseccomp==0.1.2" in extras["test"]
     assert extras["provenance"] == sdk
-    assert extras["docling"] == []
+    # T65: an exact Docling pin (the pinned models' layout depends on it).
+    assert extras["docling"] == ["docling==2.156.0", "pypdfium2>=4"]
 
 
 CORE_MODULES = (
@@ -61,6 +62,7 @@ CORE_MODULES = (
     "doctools_m8._jcs",
     "doctools_m8._jsonstream",
     "doctools_m8.artifact",
+    "doctools_m8.docling_models",
     "doctools_m8.models",
     "doctools_m8.ocr",
     "doctools_m8.protocols",
@@ -80,6 +82,8 @@ def test_core_wheel_has_no_native_dependency_or_optional_import() -> None:
         "assert 'cryptography' not in sys.modules\n"
         "assert 'ai_sdk_m8' not in sys.modules\n"
         "assert 'pypdfium2' not in sys.modules\n"
+        "assert 'docling' not in sys.modules\n"
+        "assert 'urllib.request' not in sys.modules\n"
     )
     subprocess.run([sys.executable, "-I", "-c", script], cwd=ROOT, check=True)
 
