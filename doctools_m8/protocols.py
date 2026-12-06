@@ -26,6 +26,7 @@ __all__ = [
     "OcrProvider",
     "ProviderExecution",
     "RerankProvider",
+    "Tokenizer",
 ]
 
 
@@ -101,6 +102,22 @@ class MetadataExtractor(Protocol):
         self, document: ParsedDocument, chunks: Sequence[Chunk]
     ) -> ExtractionResult:
         """Return the extracted fields of ``document``."""
+
+
+@runtime_checkable
+class Tokenizer(Protocol):
+    """
+    Counts the tokens of a text for a chunker's size limits.
+
+    ``version`` is the ``tokenizer_version`` input of ``chunk_revision``
+    (C-07). ``count`` must be deterministic and monotone over prefixes: a
+    prefix of a text never counts more tokens than the text itself.
+    """
+
+    version: str
+
+    def count(self, text: str) -> int:
+        """Return the number of tokens in ``text``."""
 
 
 @runtime_checkable
