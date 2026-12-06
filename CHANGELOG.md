@@ -15,6 +15,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in-place fill of the returned pages with `source="ocr"` blocks. An OCR
   page outside the plan raises `OcrMergeError` (`ocr_mismatch`), and
   `OcrPlan.missing` lists the planned pages that were not returned.
+- `doctools_m8.chunking` (core, `T51`): `StructuralChunker`, a heading-aware
+  `Chunker`. Sections start at `heading` blocks, structural kinds get their own
+  chunks, and chunks have a target size with overlap (`ChunkingOptions`:
+  `target_tokens`, `max_tokens_per_chunk`, `overlap_tokens`, `max_chunks`).
+  Chunk kinds follow the block kinds (D-28): only `text` or `unknown` unless the
+  parser emitted structural tags. `StructuralChunker.spans` returns each
+  chunk's character spans (`BlockSpan`). A chunk over `max_tokens_per_chunk`,
+  or more than `max_chunks` chunks, raises `ChunkingError` (`token_cap`,
+  `chunk_cap`) instead of truncating. `EstimatingTokenizer` is the default
+  tokenizer: deterministic, conservative and with no model files.
+- `doctools_m8.protocols.Tokenizer`: the pluggable tokenizer protocol
+  (`version`, `count(text)`, monotone over prefixes).
 - The `[docling]` extra (`T65`): `doctools_m8.docling.DoclingParser`, an
   optional structural PDF parser over Docling's layout and TableFormer
   models, with no OCR. Its blocks carry `heading`, `list`, `table`, `code` and

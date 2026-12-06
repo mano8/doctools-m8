@@ -24,8 +24,8 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   `ExtractionResult` with per-field `Provenance`. Frozen, strict models that
   refuse unknown fields; chunk kinds are honest (`text`/`unknown` unless a
   parser emitted structural tags).
-- `doctools_m8.protocols` — `DocumentParser`, `Chunker` (synchronous) and
-  `OcrProvider`, `EmbeddingProvider`, `RerankProvider`, `MetadataExtractor`
+- `doctools_m8.protocols` — `DocumentParser`, `Chunker`, `Tokenizer`
+  (synchronous) and `OcrProvider`, `EmbeddingProvider`, `RerankProvider`, `MetadataExtractor`
   (asynchronous, implemented by the deploying service).
 - `doctools_m8.revisions` — revision identities: `h(*parts)` is the first 32
   hex characters of the SHA-256 of the RFC 8785 (JCS) encoding of
@@ -51,6 +51,24 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   its envelope is `partial`. The OCR result is any object shaped like
   `ai_sdk_m8`'s `OcrResult`; the core makes no OCR call. The sandbox's
   `parse` and `merge` jobs run the planner.
+- `doctools_m8.chunking` — `StructuralChunker`, the `Chunker` for retrieval
+  chunks. A `heading` block starts a new section, unless the block before it is
+  also a heading. A `table`, `list`, `code` or `caption` block never shares a
+  chunk with another kind. Within a section, blocks are joined by a blank line
+  and packed up to `ChunkingOptions.target_tokens`. A chunk grows up to
+  `max_tokens_per_chunk` only to finish its block; otherwise it is cut at a
+  line break, sentence end or whitespace. The next chunk repeats up to
+  `overlap_tokens` of whole words, but never reaches back past the previous
+  chunk. So every character is in exactly one chunk, or in two adjacent chunks
+  when it is in an overlap; `spans(document)` returns those character spans.
+  Chunk kinds follow the block kinds, so a text-layer document gives only
+  `text` or `unknown` chunks. Exceeding `max_tokens_per_chunk` or `max_chunks`
+  raises `ChunkingError` (`token_cap`, `chunk_cap`); nothing is truncated. The
+  tokenizer is pluggable (`Tokenizer`: `version`, `count`). The default
+  `EstimatingTokenizer` is a deterministic, conservative estimate that needs
+  no model files. `name`, `version`, `tokenizer_version` and `config` are the
+  chunker inputs of `chunk_revision`; `max_chunks` is a limit, not part of
+  `config`.
 
 ## Parsers
 
