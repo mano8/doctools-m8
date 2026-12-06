@@ -339,6 +339,61 @@ def test_a_partial_from_another_parser_build_merges(box: Path, merge: Merge) -> 
     assert envelope_of(box / "out" / DOCUMENT_FILENAME)["producer"] == producer
 
 
+def _merge_into(box: Path, name: str, child: Spec) -> bytes:
+    out = box / name
+    out.mkdir()
+    cwd = os.getcwd()
+    os.chdir(out)
+    try:
+        assert run(child) == EXIT_OK
+    finally:
+        os.chdir(cwd)
+    return (out / DOCUMENT_FILENAME).read_bytes()
+
+
+def test_the_merge_envelope_is_byte_identical_for_the_same_inputs(
+    box: Path, merge: Merge
+) -> None:
+    """T50: inputs + the manifest's ``produced_at`` fix the envelope's bytes."""
+    first = _merge_into(box, "first", merge_spec())
+    assert _merge_into(box, "second", merge_spec()) == first
+    later = merge_spec(produced_at="2026-12-04T10:00:00Z")
+    other = _merge_into(box, "later", later)
+    assert other != first
+    assert envelope_of(box / "later" / DOCUMENT_FILENAME)["produced_at"] == (
+        "2026-12-04T10:00:00Z"
+    )
+
+
+@pytest.mark.parametrize(
+    "ocr",
+    [
+        pytest.param(json.dumps(json.loads(ocr_of(1))).encode(), id="spaces"),
+        pytest.param(ocr_of(1) + b"\n", id="a-trailing-newline"),
+        pytest.param(b" " + ocr_of(1), id="leading-space"),
+        pytest.param(
+            json.dumps(json.loads(ocr_of(1)), indent=1).encode(), id="indented"
+        ),
+        pytest.param(ocr_of(1).replace(b'"pages"', b'"\\u0070ages"'), id="escaped"),
+        pytest.param(ocr_of(1).replace(b'"index":1', b'"index":1.0'), id="a-float"),
+        pytest.param(
+            ocr_of(1).replace(
+                b'{"height_px":792,"index":1', b'{"index":1,"height_px":792'
+            ),
+            id="unsorted-keys",
+        ),
+        pytest.param(ocr_of(1) + ocr_of(1), id="two-values"),
+    ],
+)
+def test_ocr_json_in_any_other_byte_form_is_refused(
+    box: Path, merge: Merge, ocr: bytes
+) -> None:
+    """T50: ``in.ocr.json`` is consumed as exactly ``JCS(OcrResult)``."""
+    assert ocr != ocr_of(1)
+    merge.write(ocr=ocr)
+    failed(box, "ocr_mismatch", EXIT_INPUT_INVALID, merge_spec())
+
+
 @pytest.mark.parametrize(
     "ocr",
     [

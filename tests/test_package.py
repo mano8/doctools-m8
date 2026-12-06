@@ -57,10 +57,12 @@ def test_extras_match_the_scaffold_contract() -> None:
 
 CORE_MODULES = (
     "doctools_m8",
+    "doctools_m8._blocks",
     "doctools_m8._jcs",
     "doctools_m8._jsonstream",
     "doctools_m8.artifact",
     "doctools_m8.models",
+    "doctools_m8.ocr",
     "doctools_m8.protocols",
     "doctools_m8.revisions",
     "doctools_m8.text",

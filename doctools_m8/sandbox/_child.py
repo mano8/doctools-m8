@@ -16,8 +16,9 @@ discarded).
 Kinds:
 
 * ``inspect`` — the format detection and, for a PDF, :func:`pdf.inspect`;
-* ``parse`` — the parser selected by the extension. Its OCR plan is every
-  PDF page without a text layer, listed as ``result.json``'s ``ocr_pages``.
+* ``parse`` — the parser selected by the extension. Its OCR plan is
+  :meth:`OcrPlanner.plan`'s (``T50``): every PDF page without a text layer,
+  listed as ``result.json``'s ``ocr_pages``.
   It writes exactly one envelope (amendment A2 as revised): the partial
   ``document.partial.v1.json.gz`` (``partial``, no
   ``normalization_revision``) when ``params.ocr_enabled`` is true and the
@@ -25,9 +26,10 @@ Kinds:
 * ``merge`` (A2 as revised) — the partial envelope, read with every reader
   check and bound to the manifest's run attempt, and ``in.ocr.json``, which
   must be exactly ``JCS(OcrResult)`` and hold only planned pages. The final
-  envelope carries the partial's identity and ``producer``; the OCR text
-  fills each returned page; a planned page the gateway did not return keeps
-  no text and leaves the envelope ``partial``. ``ocr_execution`` is
+  envelope carries the partial's identity and ``producer``;
+  :meth:`OcrPlanner.merge` fills each returned page from its OCR text; a
+  planned page the gateway did not return keeps no text, is listed as
+  ``missing_pages`` and leaves the envelope ``partial``. ``ocr_execution`` is
   ``params.ocr_execution`` and ``normalization_revision`` uses
   ``ocr_config = ocr_options_hash``. The gateway receipt never reaches the
   sandbox: ``T42a`` links it to the attested inputs and ``params``.
@@ -60,7 +62,8 @@ from doctools_m8.artifact import (
     read_partial_envelope,
     write_envelope,
 )
-from doctools_m8.models import Page, ParsedDocument
+from doctools_m8.models import ParsedDocument
+from doctools_m8.ocr import OcrMergeError, OcrPlanner
 from doctools_m8.protocols import DocumentParser
 from doctools_m8.revisions import (
     config_hash,
@@ -294,11 +297,7 @@ def _parse(spec: Spec) -> dict[str, object]:
         "producer": _producer(parser),
         "produced_at": spec.produced_at,
     }
-    ocr_pages = (
-        [page.page_number for page in document.pages if not page.blocks]
-        if extension == "pdf"
-        else []
-    )
+    ocr_pages = list(OcrPlanner().plan(document).pages)
     if params.ocr_enabled and ocr_pages:
         partial = _header(**common, normalization_revision=None, partial=True)
         _write_document(PARTIAL_FILENAME, document, partial)
@@ -352,36 +351,14 @@ def _ocr_result(name: str, caps: Caps) -> OcrResult:
 def _apply_ocr(
     document: ParsedDocument, ocr: OcrResult
 ) -> tuple[ParsedDocument, list[int], list[int]]:
-    """
-    Fill the planned pages the OCR returned; ``(merged, filled, missing)``.
-
-    The plan is every page without text. An OCR page outside it means the
-    OCR ran with other options than the plan's (``ocr_mismatch``).
-    """
-    from doctools_m8.pdf import split_blocks
-
-    pages = list(document.pages)
-    planned = [page.page_number for page in pages if not page.blocks]
+    """The OCR planner's merge; ``(merged, filled, missing)``."""
+    planner = OcrPlanner()
+    try:
+        merged = planner.merge(document, ocr)
+    except OcrMergeError:
+        raise ChildFailure("ocr_mismatch") from None
     filled = [ocr_page.index + 1 for ocr_page in ocr.pages]
-    if not set(filled) <= set(planned):
-        raise ChildFailure("ocr_mismatch")
-    for ocr_page, number in zip(ocr.pages, filled, strict=True):
-        blocks = [
-            block.model_copy(update={"source": "ocr"})
-            for block in split_blocks(ocr_page.markdown, number)
-        ]
-        pages[number - 1] = Page.model_validate(
-            {
-                **pages[number - 1].model_dump(),
-                "ocr": True,
-                "blocks": [b.model_dump() for b in blocks],
-            }
-        )
-    merged = ParsedDocument.model_validate(
-        {**document.model_dump(), "pages": [p.model_dump() for p in pages]}
-    )
-    missing = sorted(set(planned) - set(filled))
-    return merged, filled, missing
+    return merged, filled, list(planner.plan(merged).pages)
 
 
 def _read_partial(spec: Spec, name: str) -> Envelope:

@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `doctools_m8.ocr` (core, `T50`): `OcrPlanner.plan(document) -> OcrPlan`
+  (every PDF page with no text layer; `OcrPlan.option_pages` is the
+  gateway's zero-based `OcrOptions.pages`) and
+  `OcrPlanner.merge(partial, ocr_result) -> ParsedDocument`, a deterministic
+  in-place fill of the returned pages with `source="ocr"` blocks. An OCR
+  page outside the plan raises `OcrMergeError` (`ocr_mismatch`), and
+  `OcrPlan.missing` lists the planned pages that were not returned.
+
+### Changed
+
+- The sandbox `parse` and `merge` jobs run the `OcrPlanner`. Their outputs
+  are unchanged, byte for byte.
+- `split_blocks` moves to the core (`doctools_m8._blocks`), so the merge
+  needs no `[pdf]` extra. `doctools_m8.pdf` still exports it, and it takes
+  a keyword-only `source`.
+
 ## [0.2.0] - 2026-12-05
 
 The first functional release: the core models, revisions and envelope, the

@@ -39,6 +39,18 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   governed token is allocated), then check `schema_version`, the schema, the
   declared counts and the expected identity. Any failure raises
   `ArtifactReadError` with a `code`; no partial data is returned.
+- `doctools_m8.ocr` — the OCR planner. `OcrPlanner().plan(document)` returns
+  the `OcrPlan` of a PDF: every page with no text block and no OCR text.
+  `OcrPlan.option_pages` is that plan zero-based, the gateway's
+  `OcrOptions.pages`. `OcrPlanner().merge(partial, ocr_result)` fills each
+  returned page in place with blocks cut from its Markdown (`source="ocr"`),
+  keeping page order and every other page. It is a pure function of its two
+  inputs. An OCR page outside the plan raises `OcrMergeError`
+  (`ocr_mismatch`). A planned page that was not returned is a per-page
+  failure: it stays in the merged document's plan (`OcrPlan.missing`), and
+  its envelope is `partial`. The OCR result is any object shaped like
+  `ai_sdk_m8`'s `OcrResult`; the core makes no OCR call. The sandbox's
+  `parse` and `merge` jobs run the planner.
 
 ## Parsers
 
@@ -76,7 +88,10 @@ checks. `parse` takes `{object_id, ocr_enabled}` and writes exactly one
 envelope: the partial one when OCR is enabled and some page has no text
 layer, else the final one. `merge` takes the partial envelope and
 `ocr.json`, with the verified OCR receipt's four fields as
-`{ocr_execution}`; the receipt never enters the sandbox.
+`{ocr_execution}`; the receipt never enters the sandbox. `parse` records the
+OCR plan as `result.json`'s `ocr_pages`. `merge` accepts `ocr.json` only as
+exactly `JCS(OcrResult)` and lists the planned pages the gateway did not
+return as `missing_pages`.
 
 ```bash
 python -m doctools_m8.sandbox keygen /path/to/seed   # prints {kid, public_key}

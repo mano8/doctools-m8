@@ -20,7 +20,6 @@ from __future__ import annotations
 import ctypes
 import math
 import os
-import re
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -31,7 +30,8 @@ import pypdfium2.raw as pdfium_c
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from doctools_m8 import __version__
-from doctools_m8.models import Block, Page, ParsedDocument
+from doctools_m8._blocks import HEADING_MAX_CHARS, split_blocks
+from doctools_m8.models import Page, ParsedDocument
 
 __all__ = [
     "PDF_MEDIA_TYPE",
@@ -51,9 +51,6 @@ _POINTS_PER_INCH = 72
 _INK_THRESHOLD = 200
 """A grayscale value below this counts as ink."""
 _DARK = bytes(1 if value < _INK_THRESHOLD else 0 for value in range(256))
-_HEADING_MAX_CHARS = 80
-_SENTENCE_END = (".", ":", ";", ",", "!", "?")
-_BLANK_LINES = re.compile(r"\n[ \t]*\n+")
 
 
 class PdfError(ValueError):
@@ -244,51 +241,6 @@ def inspect(
         )
 
 
-def _is_heading(line: str, following: str | None) -> bool:
-    """A short, unpunctuated line followed by a longer one starts a new block."""
-    stripped = line.strip()
-    if not stripped or following is None or len(stripped) > _HEADING_MAX_CHARS:
-        return False
-    if stripped.endswith(_SENTENCE_END):
-        return False
-    return len(following.strip()) > len(stripped)
-
-
-def _paragraphs(text: str) -> Iterator[str]:
-    for paragraph in _BLANK_LINES.split(text):
-        lines = [line.rstrip() for line in paragraph.split("\n")]
-        current: list[str] = []
-        for index, line in enumerate(lines):
-            following = lines[index + 1] if index + 1 < len(lines) else None
-            if _is_heading(line, following):
-                if current:
-                    yield "\n".join(current)
-                    current = []
-                yield line
-            else:
-                current.append(line)
-        if current:
-            yield "\n".join(current)
-
-
-def split_blocks(text: str, page_number: int, first_index: int = 0) -> list[Block]:
-    """Cut one page's text into ``text`` blocks at blank lines and headings."""
-    blocks: list[Block] = []
-    for paragraph in _paragraphs(text):
-        if not paragraph.strip():
-            continue
-        blocks.append(
-            Block(
-                block_id=f"p{page_number}-b{first_index + len(blocks) + 1}",
-                page_number=page_number,
-                kind="text",
-                source="text_layer",
-                text=paragraph.strip("\n"),
-            )
-        )
-    return blocks
-
-
 def _page_text(page: pdfium.PdfPage) -> str:
     textpage = page.get_textpage()
     try:
@@ -319,7 +271,7 @@ class PdfiumParser:
         # changing its output, so parse_revision stays pre-computable (C-07).
         self.config: Mapping[str, object] = {
             "blocks": "blank-lines+headings",
-            "heading_max_chars": _HEADING_MAX_CHARS,
+            "heading_max_chars": HEADING_MAX_CHARS,
             "text": "text_layer",
         }
 
