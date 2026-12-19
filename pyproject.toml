@@ -45,7 +45,7 @@ docling = ["docling==2.156.0", "pypdfium2>=4"]
 # the test image installs requirements/sandbox.txt with --require-hashes).
 test = ["pytest>=8.0", "pytest-cov>=6.0", "coverage>=7.0", "hypothesis>=6.100",
         "pyyaml>=6.0", "types-PyYAML", "pyseccomp==0.1.2"]
-dev = ["ruff>=0.9.0", "mypy>=1.14.0", "bandit>=1.8.0"]
+dev = ["ruff>=0.9.0", "mypy>=1.14.0", "lizard==1.26.1", "bandit>=1.8.0"]
 
 [project.urls]
 Homepage = "https://github.com/mano8/doctools-m8"
