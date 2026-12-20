@@ -47,6 +47,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TRANSFORMERS_OFFLINE=1` are set, and it loads no external plugin. Its
   `config` records the model digests and the Docling and native-library
   versions. No sandbox kind selects it yet: that needs a C-19 manifest field.
+  `T65a`: the image builds and is tested on `linux/arm64` as well as
+  `linux/amd64`, from the same hash-lock `requirements/docling.txt` (the two
+  platforms resolve to the same 108 pins and hashes, each with a wheel).
+  `DoclingLimits.threads` stays 1 by default and accepts 1 to
+  `DOCLING_THREADS_MAX` (4); the fixtures parse byte-identically at 1 and at 4,
+  so `threads` stays out of `config`.
 - `doctools_m8.docling_models` (core, no Docling and no network code): the
   shipped `docling_models.lock.json`, which pins every model file by commit
   revision, size and SHA-256. `verify_models` requires the model tree to be

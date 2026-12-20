@@ -167,7 +167,13 @@ jobs:
     # verified at build, then the Docling suite and its type check with
     # networking disabled. A second build from the same locks, without the
     # cache, must yield the same parser_config.
-    runs-on: ubuntu-latest
+    # Built natively on both supported architectures (T65a: arm64 is needed on
+    # the Raspberry Pi); one lock serves both.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ["ubuntu-latest", "ubuntu-24.04-arm"]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -192,6 +198,15 @@ jobs:
           done
           cmp parser-config-first.json parser-config-second.json
           cat parser-config-first.json
+
+      - name: Peaks at one thread and at the ceiling (memory, threads, time)
+        # T65 decision 5 and T65a: VmPeak (what RLIMIT_AS bounds), VmHWM and
+        # the most threads at once, each value in a fresh process.
+        run: |
+          for threads in 1 4; do
+            docker run --rm --network none doctools-docling:test \
+              python -I tests/docker/docling_child.py peaks "$threads"
+          done
 
       - name: Image size
         run: docker image ls doctools-docling

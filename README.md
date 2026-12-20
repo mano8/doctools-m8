@@ -152,7 +152,7 @@ docker build -f docker/docling.Dockerfile --target worker -t doctools-docling .
 ```
 
 It installs `requirements/docling.txt` with `--require-hashes` (CPython 3.12,
-x86_64, CPU-only torch), fetches the pinned models into
+CPU-only torch), fetches the pinned models into
 `/opt/doctools-m8/docling-models` and writes
 `/etc/doctools-m8/build-manifest.json`, which lists the base image, the
 lock's hash, every package and every model digest.
@@ -171,6 +171,22 @@ Measured in the worker image, on CPU (x86_64), parsing a three-page PDF:
 A deployment that runs it in the sandbox needs a `memory_bytes` ceiling of at
 least 4 GiB and an `nproc` ceiling of at least 32 for that kind, and keeps
 `OMP_NUM_THREADS=1`.
+
+**Platforms (`T65a`).** The image builds for `linux/amd64` and
+`linux/arm64` (the Raspberry Pi), each natively in CI. One lock serves both:
+resolving `requirements/docling/pyproject.toml` for either platform gives the
+same 108 pins and hashes, and every pin has a wheel for both (the check is in
+that file). The model lock is shared. The native libraries' versions are in
+`config`, so a platform whose versions differ gives other `parse_revision`s.
+
+**Threads (`T65a`).** `DoclingLimits.threads` is torch's intra-op thread
+count: 1 by default, configurable from 1 to `DOCLING_THREADS_MAX` (4).
+Docling's own threads come on top. Like every limit it is not part of
+`config`, which holds because the fixtures parse byte-identically at 1 and
+at 4, each in a fresh process (`tests/test_docling.py`). The CI job `docling`
+prints the peaks at 1 and at 4 threads on both platforms
+(`tests/docker/docling_child.py peaks`): address space (`VmPeak`, what
+`memory_bytes` bounds), resident memory and the most threads at once.
 
 ## Parser sandbox
 

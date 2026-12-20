@@ -30,7 +30,10 @@ commit and SHA-256 (:mod:`doctools_m8.docling_models`). The constructor:
 ``config`` (hence ``parse_revision``, C-07) records the pipeline settings, the
 pinned model digests and the Docling and native-library versions; it never
 records a path, so two images built from the same locks have the same
-``parse_revision``.
+``parse_revision``. The image is built for ``linux/amd64`` and
+``linux/arm64`` from one hash-lock each (``T65a``); the model lock is shared,
+but the native versions may differ per platform, so a document can get a
+different ``parse_revision`` on each.
 
 Importing this module needs the ``docling`` extra.
 """
@@ -43,7 +46,7 @@ import stat
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from importlib import metadata
-from typing import Final
+from typing import Annotated, Final
 
 import huggingface_hub.constants as hf_constants
 import pypdfium2 as pdfium
@@ -66,7 +69,7 @@ from docling_core.types.doc.document import DoclingDocument
 from docling_core.types.doc.items.node import DocItem
 from docling_core.types.doc.items.table.table import TableItem
 from docling_core.types.doc.items.text import TextItem
-from pydantic import BaseModel, ConfigDict, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from doctools_m8 import __version__
 from doctools_m8._jcs import canonicalize
@@ -81,6 +84,7 @@ from doctools_m8.pdf import PDF_MEDIA_TYPE, pdfium_versions
 
 __all__ = [
     "DOCLING_MEDIA_TYPES",
+    "DOCLING_THREADS_MAX",
     "OFFLINE_ENV",
     "RUNTIME_PACKAGES",
     "DoclingError",
@@ -93,6 +97,14 @@ __all__ = [
 
 DOCLING_MEDIA_TYPES: Final = frozenset({PDF_MEDIA_TYPE})
 """The D-12 V1 formats this parser accepts; everything else is ``unsupported_format``."""
+
+DOCLING_THREADS_MAX: Final = 4
+"""
+The most torch intra-op threads a caller may set (``T65a``, accepted 2026-12-12).
+
+Docling adds its own threads to this count; 4 keeps the peak below the
+``nproc`` budget of a Docling sandbox kind (``T65`` decision 5: 32).
+"""
 
 OFFLINE_ENV: Final = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 """Each must be ``1`` in the environment before Docling may run."""
@@ -167,8 +179,14 @@ class DoclingLimits(BaseModel):
     max_input_bytes: PositiveInt = 64 * 1024 * 1024
     max_pages: PositiveInt = 2000
     max_text_bytes: PositiveInt = 64 * 1024 * 1024
-    threads: PositiveInt = 1
-    """Torch intra-op threads. Docling adds its own threads to this count."""
+    threads: Annotated[int, Field(ge=1, le=DOCLING_THREADS_MAX)] = 1
+    """
+    Torch intra-op threads, 1 to :data:`DOCLING_THREADS_MAX` (``T65a``).
+
+    Docling adds its own threads to this count. Like every limit it is not in
+    ``config``: the fixtures parse byte-identically at 1 and at the ceiling,
+    on x86_64 and on arm64 (``tests/test_docling.py``).
+    """
 
 
 def runtime_versions() -> dict[str, str]:

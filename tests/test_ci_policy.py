@@ -231,6 +231,16 @@ def test_docling_job_runs_offline_and_compares_two_builds() -> None:
     rebuild = next(run for run in runs if "cmp parser-config" in run)
     assert "--no-cache" in rebuild
     assert rebuild.count("--network none") == 1  # inside the loop, both tags
+    peaks = next(run for run in runs if "docling_child.py peaks" in run)
+    assert "--network none" in peaks and "for threads in 1 4" in peaks
+
+
+def test_docling_job_runs_natively_on_both_architectures() -> None:
+    """T65a: arm64 is needed on the Raspberry Pi, so the image is built there too."""
+    job = _ci_jobs()["docling"]
+    assert job["runs-on"] == "${{ matrix.runner }}"
+    assert job["strategy"]["matrix"]["runner"] == ["ubuntu-latest", "ubuntu-24.04-arm"]
+    assert job["strategy"]["fail-fast"] is False
 
 
 def test_docling_image_is_hash_locked_pinned_and_offline() -> None:
