@@ -10,7 +10,8 @@ for parsers that emitted structural tags; a text-layer parser uses ``text`` or
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from collections.abc import Iterable
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -22,6 +23,7 @@ from pydantic import (
 )
 
 __all__ = [
+    "FIELD_VALUE_MAX_DEPTH",
     "BBox",
     "Block",
     "BlockKind",
@@ -36,6 +38,7 @@ __all__ = [
     "Provenance",
     "ProvenanceSource",
     "TextSource",
+    "field_value_depth",
 ]
 
 Identifier = Annotated[
@@ -58,8 +61,37 @@ ProvenanceSource = Literal["text_layer", "ocr", "extractor"]
 type Items[T] = Annotated[tuple[T, ...], Strict(False)]
 """An immutable sequence that also accepts a decoded JSON array (a list)."""
 
-FieldValue = str | int | float | bool | Items[str] | None
-"""The value of one extracted field."""
+type FieldValue = (
+    str | int | float | bool | Items[FieldValue] | dict[Identifier, FieldValue] | None
+)
+"""
+The value of one extracted field: a bounded JSON value (``T52a``).
+
+A primitive, an array, or an object keyed by :data:`Identifier`, nested at
+most :data:`FIELD_VALUE_MAX_DEPTH` containers deep. A decoded JSON array is
+read as a tuple.
+"""
+
+FIELD_VALUE_MAX_DEPTH: Final = 4
+"""
+How many arrays and objects one field's value may nest.
+
+A field is a property of the extraction schema's root, so its node is at
+schema depth 1 (the root counted 0, as the gateway counts). Four nested
+containers put its deepest node at depth 5, the extraction schema's bound.
+"""
+
+
+def field_value_depth(value: object) -> int:
+    """How many arrays and objects nest in ``value``; a primitive counts 0."""
+    if isinstance(value, dict):
+        children: Iterable[object] = value.values()
+    elif isinstance(value, list | tuple):
+        children = value
+    else:
+        return 0
+    return 1 + max((field_value_depth(child) for child in children), default=0)
+
 
 PageNumber = Annotated[int, Field(ge=1)]
 
@@ -179,6 +211,12 @@ class ExtractedField(_Model):
     value: FieldValue
     confidence: Annotated[float, Field(ge=0, le=1)] | None = None
     provenance: Items[Provenance] = ()
+
+    @model_validator(mode="after")
+    def _bounded(self) -> Self:
+        if field_value_depth(self.value) > FIELD_VALUE_MAX_DEPTH:
+            raise ValueError("value nests deeper than FIELD_VALUE_MAX_DEPTH")
+        return self
 
 
 class ExtractionResult(_Model):
