@@ -25,6 +25,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or more than `max_chunks` chunks, raises `ChunkingError` (`token_cap`,
   `chunk_cap`) instead of truncating. `EstimatingTokenizer` is the default
   tokenizer: deterministic, conservative and with no model files.
+- `ChunkingOptions` sizes have fixed maxima (`T51a`): `target_tokens` ≤
+  `TARGET_TOKENS_MAX` (4 096), `max_tokens_per_chunk` ≤
+  `MAX_TOKENS_PER_CHUNK_MAX` (8 192) and `overlap_tokens` ≤
+  `OVERLAP_TOKENS_MAX` (1 024), so no configured value can exhaust a worker. A
+  larger value is refused when the options are built. The defaults (400, 512,
+  48) and the chunker `config`, hence `chunk_revision`, are unchanged.
 - `doctools_m8.extraction` (core, `T52`): `check_extraction_schema` (the D-18
   dialect, refused `schema_refused`), `plan_extraction(document, schema, *,
   profile_key, schema_name) -> ExtractionPlan` (bounded, deterministic excerpt
