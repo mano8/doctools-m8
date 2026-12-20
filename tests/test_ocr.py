@@ -68,20 +68,35 @@ PLANNER = OcrPlanner()
 # -- plan ------------------------------------------------------------------------
 
 
-def test_the_plan_is_every_pdf_page_without_text() -> None:
+def test_the_plan_is_every_pdf_page_text_layer_or_not() -> None:
+    """Amendment A3: OCR converts the whole PDF, the text layer included."""
     plan = PLANNER.plan(document("tstss"))
-    assert plan.pages == (2, 4, 5)
-    assert plan.option_pages == (1, 3, 4)
+    assert plan.pages == (1, 2, 3, 4, 5)
+    assert plan.option_pages == (0, 1, 2, 3, 4)
 
 
-def test_a_text_layer_pdf_needs_no_ocr() -> None:
+def test_a_text_layer_pdf_is_planned_whole() -> None:
     plan = PLANNER.plan(document("ttt"))
-    assert plan.pages == () and plan.option_pages is None
+    assert plan.pages == (1, 2, 3) and plan.option_pages == (0, 1, 2)
+
+
+def test_an_empty_plan_has_no_option_pages() -> None:
+    assert OcrPlan().option_pages is None
+    assert PLANNER.plan(ParsedDocument(media_type=PDF)).pages == ()
+
+
+def test_textless_is_the_a2_report_of_pages_without_text() -> None:
+    assert PLANNER.textless(document("tstss")).pages == (2, 4, 5)
+    assert PLANNER.textless(document("ttt")).pages == ()
+    assert PLANNER.textless(document("s", "text/plain")).pages == ()
+    merged = PLANNER.merge(document("ss"), FakeResult((FakePage(0, ""),)))
+    assert PLANNER.textless(merged).pages == (2,)
 
 
 @pytest.mark.parametrize("media_type", ["text/plain", "text/csv", "application/json"])
 def test_a_text_format_is_never_planned(media_type: str) -> None:
     assert PLANNER.plan(document("s", media_type)).pages == ()
+    assert PLANNER.plan(document("t", media_type)).pages == ()
 
 
 def test_an_ocr_filled_page_is_not_planned_again() -> None:
@@ -98,8 +113,8 @@ def test_a_plan_is_one_based_and_strictly_increasing(pages: tuple[int, ...]) -> 
 
 def test_the_plan_reports_the_pages_the_gateway_did_not_return() -> None:
     plan = PLANNER.plan(document("ssts"))
-    assert plan.missing(fake_ocr(2)) == (1, 4)
-    assert plan.missing(fake_ocr(1, 2, 4)) == ()
+    assert plan.missing(fake_ocr(2)) == (1, 3, 4)
+    assert plan.missing(fake_ocr(1, 2, 3, 4)) == ()
 
 
 # -- merge -----------------------------------------------------------------------
@@ -121,17 +136,29 @@ def test_merge_fills_each_returned_page_in_place() -> None:
     assert merged.ocr_pages == 1
 
 
-def test_a_planned_page_not_returned_is_the_per_page_failure() -> None:
-    partial = document("sts")
-    merged = PLANNER.merge(partial, fake_ocr(3))
+def test_a_returned_page_replaces_its_text_layer() -> None:
+    """A3 rule 2: the text layer is not kept beside the OCR blocks."""
+    partial = document("tst")
+    merged = PLANNER.merge(partial, fake_ocr(1, 2, 3))
+    for page in merged.pages:
+        assert page.ocr and [b.source for b in page.blocks] == ["ocr", "ocr"]
+        assert not any(b.text.startswith("text ") for b in page.blocks)
+    assert merged.ocr_pages == 3 and PLANNER.plan(merged).pages == ()
+
+
+def test_a_planned_page_not_returned_keeps_its_text_layer() -> None:
+    """A3 rule 3: the per-page failure keeps its text, ``ocr = false``."""
+    partial = document("ts")
+    merged = PLANNER.merge(partial, fake_ocr(2))
     assert merged.pages[0] == partial.pages[0]
-    assert PLANNER.plan(merged).pages == (1,)  # still needs OCR: ocr_failed
+    assert not merged.pages[0].ocr and merged.pages[0].blocks[0].text == "text 1"
+    assert PLANNER.plan(merged).pages == (1,)  # its OCR failed
 
 
 @pytest.mark.parametrize(
     "ocr",
     [
-        pytest.param(fake_ocr(1), id="a-page-with-text"),
+        pytest.param(FakeResult((FakePage(-1, "a"),)), id="before-the-first-page"),
         pytest.param(fake_ocr(2, 4), id="a-page-beyond-the-document"),
         pytest.param(FakeResult((FakePage(1, "a"), FakePage(1, "b"))), id="repeated"),
     ],

@@ -229,7 +229,7 @@ class _ParseResult(BaseModel):
 
 @dataclass(frozen=True)
 class ParsePlan:
-    """A ``parse``'s attested OCR plan: the 1-based pages without a text layer."""
+    """A ``parse``'s attested OCR plan: the 1-based pages sent to OCR (every page, A3)."""
 
     pages: int
     ocr_pages: tuple[int, ...]

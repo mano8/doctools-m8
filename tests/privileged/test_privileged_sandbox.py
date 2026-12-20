@@ -77,8 +77,8 @@ def test_inspect_parse_and_merge_end_to_end(deploy: Callable[..., Deployment]) -
     assert d.sup.turn()
     assert d.status(parsed)["status"] == "done"
     parsed_result = json.loads(d.output(parsed))
-    assert parsed_result["ocr_pages"] == [2]
-    # One envelope: the partial, since OCR is enabled and page 2 has no text.
+    assert parsed_result["ocr_pages"] == [1, 2]
+    # One envelope: the partial, since OCR is enabled (A3: every page).
     assert sorted(os.listdir(d.alpha / ".out" / parsed)) == [
         "document.partial.v1.json.gz",
         "result.json",
@@ -101,7 +101,8 @@ def test_inspect_parse_and_merge_end_to_end(deploy: Callable[..., Deployment]) -
     ocr = canonicalize(
         {
             "pages": [
-                {"index": 1, "width_px": 612, "height_px": 792, "markdown": "OCR text"}
+                {"index": i, "width_px": 612, "height_px": 792, "markdown": "OCR text"}
+                for i in (0, 1)
             ]
         }
     )
@@ -127,12 +128,12 @@ def test_inspect_parse_and_merge_end_to_end(deploy: Callable[..., Deployment]) -
     assert {key: merge_result[key] for key in EXPECTED_MERGE} == {
         "parse_revision": parsed_result["parse_revision"],
         "source_sha256": hashlib.sha256(pdf).hexdigest(),
-        "ocr_pages": [2],
+        "ocr_pages": [1, 2],
         "missing_pages": [],
     }
     final = json.loads(gzip.decompress(d.output(merged, "document.v1.json.gz")))
     assert (final["partial"], final["ocr_execution"]) == (False, OCR_EXECUTION)
-    assert final["counts"]["ocr_pages"] == 1
+    assert final["counts"]["ocr_pages"] == 2
     assert sorted(os.listdir(d.alpha / ".claims")) == sorted(
         [inspected, parsed, merged]
     )

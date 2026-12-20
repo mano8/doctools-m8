@@ -179,7 +179,7 @@ def test_parse_with_ocr_writes_only_the_partial_envelope(box: Path) -> None:
     pdf = scanned_pdf(box)
     assert run(spec("parse", "in.pdf")) == EXIT_OK
     body = result(box)
-    assert body["ocr_pages"] == [2] and body["pages"] == 2
+    assert body["ocr_pages"] == [1, 2] and body["pages"] == 2  # A3: every page
     assert body["source_sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
     assert sorted(os.listdir(box / "out")) == [PARTIAL_FILENAME, RESULT_FILENAME]
     partial = envelope_of(box / "out" / PARTIAL_FILENAME)
@@ -193,16 +193,27 @@ def test_parse_without_ocr_writes_only_the_final_envelope(box: Path) -> None:
     scanned_pdf(box)
     child = spec("parse", "in.pdf", params={"object_id": "obj-1", "ocr_enabled": False})
     assert run(child) == EXIT_OK
-    assert result(box)["ocr_pages"] == [2]  # the plan, reported even when unused
+    # A3: without OCR nothing changes; the pages without a text layer are
+    # reported, never sent.
+    assert result(box)["ocr_pages"] == [2]
     assert sorted(os.listdir(box / "out")) == [DOCUMENT_FILENAME, RESULT_FILENAME]
     final = envelope_of(box / "out" / DOCUMENT_FILENAME)
     assert final["partial"] is False and final["normalization_revision"]
     assert final["document"]["pages"][1]["blocks"] == []
 
 
-def test_parse_a_text_pdf_writes_only_the_final(box: Path) -> None:
+def test_parse_a_text_pdf_with_ocr_writes_only_the_partial(box: Path) -> None:
+    """A3: a PDF whose pages all carry a text layer takes the OCR path too."""
     make_pdf(box / "in" / "in.pdf", [[("Only text", 12)]])
     assert run(spec("parse", "in.pdf")) == EXIT_OK
+    assert result(box)["ocr_pages"] == [1]
+    assert sorted(os.listdir(box / "out")) == [PARTIAL_FILENAME, RESULT_FILENAME]
+
+
+def test_parse_a_text_pdf_without_ocr_writes_only_the_final(box: Path) -> None:
+    make_pdf(box / "in" / "in.pdf", [[("Only text", 12)]])
+    child = spec("parse", "in.pdf", params={"object_id": "obj-1", "ocr_enabled": False})
+    assert run(child) == EXIT_OK
     assert result(box)["ocr_pages"] == []
     assert sorted(os.listdir(box / "out")) == [DOCUMENT_FILENAME, RESULT_FILENAME]
 
@@ -259,7 +270,7 @@ class Merge:
         self.header = envelope_of(parse_out / PARTIAL_FILENAME)
         self.document = ParsedDocument.model_validate(self.header["document"])
         os.unlink(pdf)
-        self.write(ocr=ocr_of(1), partial=self.partial)
+        self.write(ocr=ocr_of(*range(len(self.document.pages))), partial=self.partial)
 
     def write(self, *, ocr: bytes | None = None, partial: bytes | None = None) -> None:
         if ocr is not None:
@@ -302,12 +313,12 @@ def merge(box: Path) -> Merge:
     return Merge(box, [[("Title", 20), ("Body text here", 10)], "scan"])
 
 
-def test_merge_fills_the_scanned_page_and_carries_the_identity(
+def test_merge_replaces_every_page_and_carries_the_identity(
     box: Path, merge: Merge
 ) -> None:
     assert run(merge_spec()) == EXIT_OK
     body = result(box)
-    assert body["ocr_pages"] == [2] and body["missing_pages"] == []
+    assert body["ocr_pages"] == [1, 2] and body["missing_pages"] == []
     assert body["source_sha256"] == merge.source_sha256
     final = envelope_of(box / "out" / DOCUMENT_FILENAME)
     assert final["partial"] is False and final["normalization_revision"]
@@ -315,20 +326,42 @@ def test_merge_fills_the_scanned_page_and_carries_the_identity(
     for key in ("object_id", "run_id", "attempt", "source_sha256", "parse_revision"):
         assert final[key] == merge.header[key], key
     assert final["producer"] == merge.header["producer"]
-    page = final["document"]["pages"][1]
-    assert page["ocr"] is True and {b["source"] for b in page["blocks"]} == {"ocr"}
-    assert final["document"]["pages"][0]["ocr"] is False
+    # A3: the text page's text layer is replaced, not kept beside the OCR.
+    for page in final["document"]["pages"]:
+        assert page["ocr"] is True
+        assert {b["source"] for b in page["blocks"]} == {"ocr"}
+    assert final["counts"]["ocr_pages"] == 2
+
+
+def test_a_text_only_pdf_ends_with_only_ocr_blocks(box: Path) -> None:
+    """A3 acceptance: a text-only PDF with OCR holds only OCR blocks."""
+    merge = Merge(box, [[("Title", 20), ("Body text here", 10)], [("Two", 12)]])
+    assert [p.ocr for p in merge.document.pages] == [False, False]
+    assert all(p.blocks for p in merge.document.pages)  # both had a text layer
+    assert run(merge_spec()) == EXIT_OK
+    final = envelope_of(box / "out" / DOCUMENT_FILENAME)
+    assert final["partial"] is False
+    blocks = [b for page in final["document"]["pages"] for b in page["blocks"]]
+    assert blocks and {b["source"] for b in blocks} == {"ocr"}
+    assert [b["text"] for b in blocks] == ["# Page 1", "# Page 2"]
 
 
 def test_a_planned_page_the_gateway_did_not_return_stays_partial(box: Path) -> None:
-    merge = Merge(box, [[("Title", 20)], "scan", "scan"])
-    assert run(merge_spec()) == EXIT_OK  # the gateway returned page 2 of [2, 3]
+    """A3 rule 3: a mixed PDF's unreturned text page keeps its text layer."""
+    merge = Merge(box, [[("Title", 20)], "scan", [("Last words", 12)]])
+    merge.write(ocr=ocr_of(1))  # the gateway returned page 2 of [1, 2, 3]
+    assert run(merge_spec()) == EXIT_OK
     body = result(box)
-    assert body["ocr_pages"] == [2] and body["missing_pages"] == [3]
+    assert body["ocr_pages"] == [2] and body["missing_pages"] == [1, 3]
     final = envelope_of(box / "out" / DOCUMENT_FILENAME)
     assert final["partial"] is True and final["normalization_revision"]
     assert final["ocr_execution"]["profile_key"] == "ocr-default"
-    assert final["document"]["pages"][2] == merge.header["document"]["pages"][2]
+    pages = final["document"]["pages"]
+    assert pages[0] == merge.header["document"]["pages"][0]
+    assert pages[2] == merge.header["document"]["pages"][2]
+    assert pages[2]["ocr"] is False and pages[2]["blocks"][0]["text"] == "Last words"
+    assert {b["source"] for b in pages[2]["blocks"]} == {"text_layer"}
+    assert pages[1]["ocr"] is True
     assert merge.header["source_sha256"] == merge.source_sha256
 
 
@@ -400,7 +433,16 @@ def test_ocr_json_in_any_other_byte_form_is_refused(
         pytest.param(b'{"pages": []}', id="not-jcs"),
         pytest.param(b'{"pages":[', id="truncated"),
         pytest.param(canonicalize({"pages": "no"}), id="not-a-result"),
-        pytest.param(ocr_of(0), id="a-page-with-text"),
+        pytest.param(
+            canonicalize(
+                {
+                    "pages": [
+                        {"index": -1, "width_px": 1, "height_px": 1, "markdown": "a"}
+                    ]
+                }
+            ),
+            id="before-the-first-page",
+        ),
         pytest.param(ocr_of(1, 7), id="a-page-beyond-the-document"),
     ],
 )

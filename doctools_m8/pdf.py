@@ -254,8 +254,8 @@ class PdfiumParser:
     """
     The V1 PDF parser (D-12): per-page text-layer extraction in reading order.
 
-    A page without a text layer yields a page with no blocks; the OCR planner
-    (``T50``) decides what to send to OCR. ``name``, ``version`` and
+    A page without a text layer yields a page with no blocks; with OCR, the
+    planner (``T50``, amendment A3) sends every page. ``name``, ``version`` and
     ``config`` are the parser inputs of ``parse_revision`` (C-07).
     """
 

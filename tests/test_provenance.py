@@ -92,7 +92,7 @@ def test_the_ocr_chain_is_accepted() -> None:
     assert chain.execution_id == EXECUTION_ID
     assert chain.ocr_execution is not None
     assert chain.ocr_execution.execution_id == EXECUTION_ID
-    assert chain.plan.ocr_pages == (2,)
+    assert chain.plan.ocr_pages == (1, 2, 3)  # A3: every page
     assert chain.parse_runtime.declared_image_ref is not None
     assert chain.parent == PARENT
     assert chain.parse.record.claimed_at > 0  # audit metadata is returned
@@ -106,8 +106,11 @@ def test_the_no_ocr_chain_is_accepted() -> None:
     assert chain.invocation_ids == (uuid(1),)
 
 
-def test_ocr_enabled_with_every_page_textual_is_the_no_ocr_path() -> None:
-    chain = verify(draft(ocr=False, ocr_enabled=True, ocr_pages=()).build())
+def test_ocr_enabled_with_an_empty_plan_is_the_no_ocr_path() -> None:
+    """A text format has no OCR plan (A3), so OCR enabled ends in the final."""
+    value = draft(ocr=False, ocr_enabled=True, ocr_pages=())
+    value.result.update(format="txt", parser="plaintext")
+    chain = verify(value.build())
     assert chain.merge is None and chain.plan.ocr_pages == ()
 
 
@@ -126,12 +129,13 @@ def test_the_status_file_bytes_are_accepted() -> None:
 
 def test_the_caller_recomputes_the_options_hash_from_the_attested_plan() -> None:
     """The media flow: verify the parse, read its plan, hash, verify the chain."""
-    value = draft(ocr_pages=(1, 3))
+    value = draft()
     built = value.build()
     parse = verify_attestation(
         built.attestations[1], public_keys=SANDBOX_KEYS, expected_parent=PARENT
     )
     plan = read_parse_plan(parse, built.result)
+    assert plan.ocr_pages == (1, 2, 3)  # A3: every page
     options_hash = ocr_options_hash(
         OcrOptions(pages=tuple(p - 1 for p in plan.ocr_pages))
     )
@@ -372,16 +376,14 @@ SMALL_PAGES = 12
 def chains(draw: st.DrawFn) -> Draft:
     ocr = draw(st.booleans())
     pages = draw(st.integers(min_value=1, max_value=SMALL_PAGES))
-    plan = draw(
-        st.lists(st.integers(min_value=1, max_value=pages), min_size=1, unique=True)
-    )
-    # The no-OCR path: OCR disabled, or enabled with every page textual.
+    # A3: the OCR path's plan is every page. The no-OCR path: OCR disabled,
+    # or enabled with an empty plan (a text format).
     enabled = ocr or draw(st.booleans())
     return draft(
         ocr=ocr,
         inspect=draw(st.booleans()),
         pages=pages,
-        ocr_pages=tuple(sorted(plan)) if ocr else (),
+        ocr_pages=tuple(range(1, pages + 1)) if ocr else (),
         first=draw(st.integers(min_value=1, max_value=4)),
         ocr_enabled=enabled,
     )

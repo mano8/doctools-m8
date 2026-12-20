@@ -146,13 +146,15 @@ def draft(
     ocr: bool = True,
     inspect: bool = True,
     pages: int = 3,
-    ocr_pages: tuple[int, ...] = (2,),
+    ocr_pages: tuple[int, ...] | None = None,
     first: int = 1,
     ocr_enabled: bool | None = None,
 ) -> Draft:
     """A valid chain: ``inspect`` (optional) → ``parse`` → ``merge`` if ``ocr``."""
     enabled = ocr if ocr_enabled is None else ocr_enabled
-    plan = list(ocr_pages) if (ocr or enabled) else []
+    # Amendment A3: with OCR the attested plan is every page.
+    every = tuple(range(1, pages + 1))
+    plan = list(every if ocr_pages is None else ocr_pages) if (ocr or enabled) else []
     ordinal = first
     stage_inspect = None
     if inspect:

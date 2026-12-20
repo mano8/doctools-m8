@@ -6,14 +6,31 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 import doctools_m8
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_package_imports_and_exposes_version() -> None:
-    """The empty package imports and exports only ``__version__``."""
-    assert doctools_m8.__all__ == ["__version__"]
+    """The package exports ``__version__`` and, lazily, ``render_markdown``."""
+    assert doctools_m8.__all__ == ["__version__", "render_markdown"]
+    from doctools_m8.markdown import render_markdown
+
+    assert doctools_m8.render_markdown is render_markdown
+    with pytest.raises(AttributeError, match="no attribute 'nope'"):
+        doctools_m8.nope  # noqa: B018
+
+
+def test_importing_the_package_imports_no_model() -> None:
+    """``render_markdown`` loads on first use, not with the package."""
+    script = (
+        "import sys, doctools_m8\n"
+        "assert 'doctools_m8.markdown' not in sys.modules\n"
+        "assert 'pydantic' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-I", "-c", script], cwd=ROOT, check=True)
 
 
 def test_version_matches_pyproject() -> None:
@@ -65,6 +82,7 @@ CORE_MODULES = (
     "doctools_m8.chunking",
     "doctools_m8.docling_models",
     "doctools_m8.extraction",
+    "doctools_m8.markdown",
     "doctools_m8.models",
     "doctools_m8.ocr",
     "doctools_m8.protocols",
