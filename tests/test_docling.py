@@ -205,7 +205,9 @@ def test_pages_without_items_or_size_stay_empty_for_the_ocr_planner() -> None:
     assert parsed.pages[0].blocks[0].bbox is None
     assert parsed.pages[0].width is None and parsed.pages[0].height is None
     assert parsed.pages[1].width is None
-    assert list(OcrPlanner().plan(parsed).pages) == [2, 3]
+    # The pages without text (A3: a run with OCR plans every page).
+    assert list(OcrPlanner().textless(parsed).pages) == [2, 3]
+    assert list(OcrPlanner().plan(parsed).pages) == [1, 2, 3]
 
 
 def test_an_item_without_provenance_or_off_the_pages_is_malformed() -> None:
@@ -526,7 +528,8 @@ def test_every_line_of_text_survives_and_a_scan_stays_empty(
         "list",
     }
     assert (first.width, first.height) == (612, 792)
-    assert list(OcrPlanner().plan(document).pages) == [2]
+    assert list(OcrPlanner().textless(document).pages) == [2]
+    assert list(OcrPlanner().plan(document).pages) == [1, 2, 3]  # A3: every page
 
 
 def test_a_ruled_table_becomes_a_table_block(
