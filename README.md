@@ -200,8 +200,9 @@ Measured in the worker image, on CPU (x86_64), parsing a three-page PDF:
 | Parse | about 4.6 s for that document, on one torch thread |
 
 A deployment that runs it in the sandbox needs a `memory_bytes` ceiling of at
-least 4 GiB and an `nproc` ceiling of at least 32 for that kind, and keeps
-`OMP_NUM_THREADS=1`.
+least 5 GiB and an `nproc` ceiling of at least 32 for that kind, and keeps
+`OMP_NUM_THREADS=1` (the 5 GiB floor covers every `threads` value on both
+platforms; see the peaks below).
 
 **Platforms (`T65a`).** The image builds for `linux/amd64` and
 `linux/arm64` (the Raspberry Pi), each natively in CI. One lock serves both:
@@ -229,10 +230,10 @@ Measured in CI (GitHub-hosted runners, PR #32) on the four-page corpus, with
 | arm64 | 1 | 3701 MiB | 1381 MiB | 13 | 3.9 s | 15.7 s |
 | arm64 | 4 | 4271 MiB | 1373 MiB | 24 | 3.9 s | 14.7 s |
 
-Every count stays under an `nproc` of 32. The 4 GiB `memory_bytes` that a
-Docling sandbox kind needs at 1 thread is **not** enough at 4 threads on
-arm64 (4271 MiB): a kind that allows more than one thread needs at least
-5 GiB.
+Every count stays under an `nproc` of 32. The address-space peak reaches
+4271 MiB at 4 threads on arm64, above 4 GiB, so a Docling sandbox kind
+requires a `memory_bytes` of at least 5 GiB, whatever its `threads`
+(decided 2026-12-21, with `DOCLING_THREADS_MAX` kept at 4).
 
 ## Parser sandbox
 

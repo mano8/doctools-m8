@@ -96,7 +96,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   platforms resolve to the same 108 pins and hashes, each with a wheel).
   `DoclingLimits.threads` stays 1 by default and accepts 1 to
   `DOCLING_THREADS_MAX` (4); the fixtures parse byte-identically at 1 and at 4,
-  so `threads` stays out of `config`.
+  so `threads` stays out of `config`. A Docling sandbox kind needs a
+  `memory_bytes` of at least 5 GiB (the arm64 peak at 4 threads is
+  4271 MiB) and an `nproc` of at least 32.
 - `doctools_m8.docling_models` (core, no Docling and no network code): the
   shipped `docling_models.lock.json`, which pins every model file by commit
   revision, size and SHA-256. `verify_models` requires the model tree to be
