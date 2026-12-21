@@ -14,6 +14,8 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -41,6 +43,7 @@ from docling_core.types.doc import (  # noqa: E402
 from doctools_m8 import docling as docling_mod  # noqa: E402
 from doctools_m8._jcs import canonicalize  # noqa: E402
 from doctools_m8.docling import (  # noqa: E402
+    DOCLING_THREADS_MAX,
     DoclingError,
     DoclingLimits,
     DoclingParser,
@@ -664,3 +667,41 @@ def test_cli_usage_and_refusals(
     assert docling_mod.main(["prog", "other", "x"]) == 2
     assert docling_mod.main(["prog", "config", str(tmp_path)]) == 1
     assert "model_integrity" in capsys.readouterr().err
+
+
+# -- threads (T65a) ----------------------------------------------------------
+
+CHILD = Path(__file__).parent / "docker" / "docling_child.py"
+
+
+def test_threads_are_bounded_with_a_default_of_one() -> None:
+    assert DOCLING_THREADS_MAX == 4
+    assert DoclingLimits().threads == 1
+    assert DoclingLimits(threads=DOCLING_THREADS_MAX).threads == 4
+    for value in (0, DOCLING_THREADS_MAX + 1):
+        with pytest.raises(ValueError):
+            DoclingLimits(threads=value)
+
+
+def _parse_in_a_fresh_process(threads: int) -> bytes:
+    _need_models()
+    done = subprocess.run(
+        [sys.executable, "-I", str(CHILD), "identity", str(threads)],
+        capture_output=True,
+        check=False,
+        timeout=900,
+    )
+    assert done.returncode == 0, done.stderr.decode(errors="replace")[-2000:]
+    return done.stdout
+
+
+def test_the_fixtures_parse_byte_identically_at_one_and_at_the_ceiling() -> None:
+    """
+    ``threads`` stays outside ``config`` only while this holds (T65a): the
+    output is the same at 1 and at the ceiling, each in its own process, and
+    each child checks that torch ran with the count it was given.
+    """
+    one = _parse_in_a_fresh_process(1)
+    ceiling = _parse_in_a_fresh_process(DOCLING_THREADS_MAX)
+    assert one.count(b"\n") == 2
+    assert one == ceiling

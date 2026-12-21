@@ -8,6 +8,20 @@
 #     --emit-index-annotation --no-header -o requirements/docling.txt
 #
 # then keep the header comment of requirements/docling.txt.
+#
+# The lock serves linux/amd64 and linux/arm64 (T65a). After regenerating,
+# compile it again with --python-platform aarch64-manylinux_2_28 and
+# `-c requirements/docling.txt`: the pins and hashes must be the same, and
+#
+#   uv pip install --dry-run --target <empty dir> --only-binary :all: \
+#     --require-hashes --no-deps --index-strategy unsafe-best-match \
+#     --python-version 3.12 --python-platform aarch64-manylinux_2_28 \
+#     --index-url https://pypi.org/simple \
+#     --extra-index-url https://download.pytorch.org/whl/cpu \
+#     -r requirements/docling.txt
+#
+# must find a wheel for every pin (and the same for x86_64-manylinux_2_28).
+# If the platforms ever disagree, split the lock per platform instead.
 [project]
 name = "doctools-docling-lock"
 version = "0"
