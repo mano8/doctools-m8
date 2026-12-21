@@ -41,6 +41,30 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   violations raise `ExtractionError` `result_rejected`; undeclared fields are
   dropped and counted; per-field `Provenance` with source `extractor`).
   `ExtractionLimits` bounds the input, the excerpts, the schema and the output.
+- Extraction amendments (`T52a`):
+  - `ExtractionLimits.max_schema_bytes` defaults to 16 384, the gateway's
+    `AI_MAX_SCHEMA_BYTES`, measured as the gateway measures it (compact JSON,
+    `ensure_ascii=False`, UTF-8 bytes). It was 64 KiB of JCS bytes.
+  - `FieldValue` is a bounded JSON value: a primitive, an array, or an object
+    keyed by `Identifier`, at most `FIELD_VALUE_MAX_DEPTH` (4) containers
+    deep. The schema dialect follows: `object` properties with their own
+    `properties`, arrays of any primitive or of objects (not of arrays), no
+    `$ref`/`$defs`, nodes at most `MAX_SCHEMA_DEPTH` (5) deep with the root
+    counted 0, and at most 200 properties counted over every level.
+    Validation and the dropping of undeclared fields apply at every level;
+    provenance stays per top-level field, with a quote on any string leaf.
+  - Excerpts are selected by relevance: the first `HEAD_EXCERPTS` (3) blocks,
+    then the blocks that best match the schema's property names,
+    descriptions and string enum members (an exact, deterministic lexical
+    score over accent- and case-folded words, ties in reading order). A block
+    that does not fit is skipped rather than ending the selection, and the
+    first one skipped is cut to the room left. The excerpts are still sent in
+    reading order. `ExtractionPlan.truncated` is true when any non-empty
+    block is not sent whole.
+  - `max_string_chars`, `max_array_items` and `max_output_bytes` keep their
+    defaults and accept the caller's values up to `MAX_STRING_CHARS_CEILING`
+    (16 384), `MAX_ARRAY_ITEMS_CEILING` (1 000) and
+    `MAX_OUTPUT_BYTES_CEILING` (256 KiB).
 - `doctools_m8.protocols.Tokenizer`: the pluggable tokenizer protocol
   (`version`, `count(text)`, monotone over prefixes).
 - The `[docling]` extra (`T65`): `doctools_m8.docling.DoclingParser`, an

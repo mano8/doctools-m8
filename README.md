@@ -75,26 +75,40 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   built.
 - `doctools_m8.extraction` — metadata extraction planning and validation.
   `check_extraction_schema(schema)` accepts only the D-18 dialect: an object
-  root whose properties are `string`, `number`, `integer`, `boolean` or an
-  `array` of `string`, with `enum`, `required`, `minimum`/`maximum`,
-  `minLength`/`maxLength`, `format` (`date`, `date-time`, `uri`) and
-  `description`; no `pattern`, `$ref` or combinator; at most 200 properties
-  and 64 KiB. `plan_extraction(document, schema, profile_key=…,
-  schema_name=…)` returns an `ExtractionPlan` whose `request_fields()` build
-  `ai_sdk_m8`'s `StructuredOutputRequest`. Its `input` is a JCS JSON object:
-  the fixed `TASK` text and the document's non-empty blocks in reading order
-  as `document.excerpts`, up to `ExtractionLimits.max_input_chars` and
-  `max_excerpts` (the block that does not fit is cut and the selection
-  stops). Document text is only ever a JSON string value there, never part
-  of the instruction. `validate_extraction(result, schema, excerpts=…)`
-  checks the gateway's output again: a missing required field, a wrong type,
-  an enum, bound, length or format violation, or an output over the limits
-  raises `ExtractionError` (`result_rejected`); a field the schema does not
-  declare is dropped and counted (`ExtractionValidation.dropped_fields`).
-  Each kept field's `Provenance` (source `extractor`) names the excerpts
-  that contain the value verbatim, with the value as `quote`, or every
-  excerpt sent when it is not found verbatim. The core makes no
-  structured-output call.
+  root whose properties are `string`, `number`, `integer`, `boolean`,
+  `object` (with its own `properties`) or `array` (whose `items` is a
+  primitive or an object, never another array), with `enum` (members of the
+  field's type), `required`, `minimum`/`maximum`, `minLength`/`maxLength`,
+  `format` (`date`, `date-time`, `uri`) and `description`; no `pattern`,
+  `$ref`, `$defs` or combinator. Nodes nest at most 5 deep, the root counted
+  0 as the gateway counts it; at most 200 properties counted over every
+  level; at most 16 KiB (`max_schema_bytes`), measured as the gateway
+  measures it: compact JSON, `ensure_ascii=False`, UTF-8 bytes. So a schema
+  accepted here is never refused by a gateway on its default limits.
+  `plan_extraction(document, schema, profile_key=…, schema_name=…)` returns
+  an `ExtractionPlan` whose `request_fields()` build `ai_sdk_m8`'s
+  `StructuredOutputRequest`. Its `input` is a JCS JSON object: the fixed
+  `TASK` text and the selected blocks as `document.excerpts`, in reading
+  order with their page numbers, up to `ExtractionLimits.max_input_chars`
+  and `max_excerpts`. The selection is by relevance: the document's first 3
+  blocks, then the blocks that best match the schema's property names,
+  descriptions and string enum members (accent- and case-folded words, rarer
+  words weighing more, ties in reading order). A block that does not fit
+  whole is skipped, and the first one skipped is cut to the room left.
+  Document text is only ever a JSON string value there, never part of the
+  instruction. `validate_extraction(result, schema, excerpts=…)` checks the
+  gateway's output again, at every level: a missing required field, a wrong
+  type, an enum, bound, length or format violation, or an output over the
+  limits raises `ExtractionError` (`result_rejected`); a field the schema
+  does not declare, at any level, is dropped and counted
+  (`ExtractionValidation.dropped_fields`). The output caps `max_string_chars`
+  (4 096), `max_array_items` (100) and `max_output_bytes` (64 KiB) take the
+  caller's values up to 16 384, 1 000 and 256 KiB. Each kept top-level
+  field's `Provenance` (source `extractor`) names the excerpts that contain
+  one of its string leaves verbatim, with that leaf as `quote`, or every
+  excerpt sent when a leaf is not found verbatim. A field's value
+  (`FieldValue`) is a primitive, an array or an object, nested at most four
+  containers deep. The core makes no structured-output call.
 
 ## Parsers
 

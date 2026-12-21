@@ -1,54 +1,74 @@
 """
-Metadata extraction planning and validation (``T52``, D-17, D-18).
+Metadata extraction planning and validation (``T52``, ``T52a``, D-17, D-18).
 
 Pure Python, part of the core; ``media-service``'s index worker runs it around
 the gateway's ``structured_output`` call. This module makes no call itself.
 
 **The schema dialect (D-18).** :func:`check_extraction_schema` accepts an
-``extraction_schema`` only when its root is an object whose properties are
-each a ``string``, ``number``, ``integer``, ``boolean`` or an ``array`` of
-``string`` (the values :data:`~doctools_m8.models.FieldValue` can hold), with
-``enum``, ``required``, ``minimum``/``maximum``, ``minLength``/``maxLength``,
-``format`` (``date``, ``date-time``, ``uri``) and ``description``, plus the
-structure an object or array needs (``properties``, ``items``,
-``additionalProperties`` as a boolean). No ``pattern``, ``$ref``, ``$defs``,
-combinator or other keyword; depth at most 3; at most 200 properties, each
-named as an :data:`~doctools_m8.models.Identifier`; at most 64 KiB.
+``extraction_schema`` only when its root is an object schema and every
+property is a ``string``, ``number``, ``integer``, ``boolean``, ``object``
+or ``array`` node (the values :data:`~doctools_m8.models.FieldValue` can
+hold). An array's ``items`` is a primitive or an object node, never another
+array; an object nests its own ``properties``. The keywords are ``enum``
+(members of the field's type, primitives only), ``required``,
+``minimum``/``maximum``, ``minLength``/``maxLength``, ``format`` (``date``,
+``date-time``, ``uri``) and ``description``, plus the structure an object or
+array needs (``properties``, ``items``, ``additionalProperties`` as a
+boolean). No ``pattern``, ``$ref``, ``$defs`` (so no recursion), combinator
+or other keyword. Nodes nest at most :data:`MAX_SCHEMA_DEPTH` deep, the root
+counted 0 as the gateway counts; every object has at least one property; at
+most ``max_properties`` properties counted over every level, each named as
+an :data:`~doctools_m8.models.Identifier`. The schema is at most
+``max_schema_bytes`` (16 KiB), measured as the gateway measures it: compact
+JSON, ``ensure_ascii=False``, UTF-8 bytes. A schema accepted here is
+therefore never refused by a gateway on its default limits.
 
-**Document text is data (D-17).** :func:`plan_extraction` selects excerpts
-deterministically: the document's non-empty blocks in reading order, one
-excerpt per block, until ``max_excerpts`` or ``max_input_chars`` is reached;
-the block that does not fit is cut to the room left and the selection stops.
-The request's ``input`` is the JCS text of
-``{"v": 1, "task": TASK, "document": {"media_type", "truncated",
-"excerpts": [{"page_number", "block_id", "text", "truncated"}]}}``. The
-gateway sends ``input`` as the model's only message, so document text appears
-only as JSON string values under ``document.excerpts``, never concatenated
-into :data:`TASK`, which is a constant.
+**Excerpts by relevance (``T52a``).** :func:`plan_extraction` scores each
+non-empty block against the schema: the query terms are the words of every
+property name, ``description`` and string ``enum`` member, accent- and
+case-folded, and a block's score is the sum, over the query terms it
+contains, of the number of blocks divided by the number of blocks that
+contain the term (an exact fraction, so rarer terms weigh more and no float
+rounding can reorder blocks). The document's first :data:`HEAD_EXCERPTS`
+blocks always come first; then the rest, best score first, ties in reading
+order. Blocks are taken in that order while they fit ``max_input_chars``
+and ``max_excerpts``; a block that does not fit whole is skipped, and the
+first one skipped is cut to the room left at the end. The excerpts are then
+sent in reading order, each with its page number. The request's ``input`` is
+the JCS text of ``{"v": 1, "task": TASK, "document": {"media_type",
+"truncated", "excerpts": [{"page_number", "block_id", "text",
+"truncated"}]}}``. The gateway sends ``input`` as the model's only message,
+so document text appears only as JSON string values under
+``document.excerpts``, never concatenated into :data:`TASK`, which is a
+constant.
 
 **The output is untrusted (D-17).** :func:`validate_extraction` checks the
-gateway's ``output`` object against the schema again: a missing required
-field, a wrong type (``null`` included; ``true`` is never ``1``), an ``enum``,
-bound, length or ``format`` violation, or an output over the size limits
-rejects the whole result with :class:`ExtractionError` ``result_rejected``.
-A field the schema does not declare is dropped and counted, never kept. Each
-kept field carries :class:`~doctools_m8.models.Provenance` with source
-``extractor``: the excerpts whose text contains a string value verbatim, with
-that value as the quote, and every excerpt sent when a value (or part of an
-array) is not found verbatim.
+gateway's ``output`` object against the schema again, at every level: a
+missing required field, a wrong type (``null`` included; ``true`` is never
+``1``), an ``enum``, bound, length or ``format`` violation, or an output over
+the size limits rejects the whole result with :class:`ExtractionError`
+``result_rejected``. A field the schema does not declare, at any level, is
+dropped and counted, never kept. Each kept top-level field carries
+:class:`~doctools_m8.models.Provenance` with source ``extractor``: the
+excerpts whose text contains a string leaf of the value verbatim, with that
+leaf as the quote, and every excerpt sent when a leaf is not found verbatim.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date, datetime
+from fractions import Fraction
 from typing import Annotated, Final, Protocol
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     JsonValue,
     NonNegativeInt,
     PositiveInt,
@@ -58,6 +78,7 @@ from pydantic import (
 from doctools_m8 import __version__
 from doctools_m8._jcs import iter_canonical
 from doctools_m8.models import (
+    FIELD_VALUE_MAX_DEPTH,
     ExtractedField,
     ExtractionResult,
     FieldValue,
@@ -70,7 +91,12 @@ from doctools_m8.models import (
 
 __all__ = [
     "EXTRACTOR",
+    "HEAD_EXCERPTS",
     "INPUT_VERSION",
+    "MAX_ARRAY_ITEMS_CEILING",
+    "MAX_OUTPUT_BYTES_CEILING",
+    "MAX_SCHEMA_DEPTH",
+    "MAX_STRING_CHARS_CEILING",
     "TASK",
     "Excerpt",
     "ExtractionError",
@@ -96,7 +122,26 @@ TASK: Final = (
 )
 """The request's only instruction text; it never contains document text."""
 
-_PROPERTY_TYPES: Final = frozenset({"string", "number", "integer", "boolean", "array"})
+MAX_SCHEMA_DEPTH: Final = FIELD_VALUE_MAX_DEPTH + 1
+"""
+The deepest schema node, the root counted 0 as the gateway counts (5).
+
+A property is one level, an array's ``items`` another. It stays below the
+gateway's ``AI_MAX_SCHEMA_DEPTH`` default (8).
+"""
+
+HEAD_EXCERPTS: Final = 3
+"""How many of the document's first blocks every selection starts with."""
+
+MAX_STRING_CHARS_CEILING: Final = 16_384
+"""The largest ``ExtractionLimits.max_string_chars`` a caller may set."""
+MAX_ARRAY_ITEMS_CEILING: Final = 1_000
+"""The largest ``ExtractionLimits.max_array_items`` a caller may set."""
+MAX_OUTPUT_BYTES_CEILING: Final = 262_144
+"""The largest ``ExtractionLimits.max_output_bytes`` a caller may set (256 KiB)."""
+
+_PRIMITIVES: Final = frozenset({"string", "number", "integer", "boolean"})
+_PROPERTY_TYPES: Final = _PRIMITIVES | {"array", "object"}
 _COMMON: Final = frozenset({"type", "description"})
 _KEYWORDS: Final[Mapping[str, frozenset[str]]] = {
     "string": _COMMON | {"enum", "minLength", "maxLength", "format"},
@@ -104,10 +149,8 @@ _KEYWORDS: Final[Mapping[str, frozenset[str]]] = {
     "integer": _COMMON | {"enum", "minimum", "maximum"},
     "boolean": _COMMON | {"enum"},
     "array": _COMMON | {"items"},
+    "object": _COMMON | {"properties", "required", "additionalProperties"},
 }
-_ROOT_KEYWORDS: Final = frozenset(
-    {"type", "description", "properties", "required", "additionalProperties"}
-)
 _IDENTIFIER: Final = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DATE_TIME: Final = re.compile(
@@ -119,6 +162,9 @@ _MAX_SAFE_INTEGER: Final = 2**53
 """JCS writes numbers as doubles; a larger integer is refused, never rounded."""
 _PROFILE_KEY: Final = r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
 _SCHEMA_NAME: Final = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+_CAMEL: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_WORD: Final = re.compile(r"[^\W_]{2,}")
+"""A query or block term: two or more letters or digits, after folding."""
 
 
 class ExtractionError(ValueError):
@@ -148,14 +194,15 @@ class ExtractionLimits(_Model):
     max_input_chars: PositiveInt = 32768
     """The request ``input`` length; the gateway's ``AI_MAX_INPUT_CHARS`` default."""
     max_excerpts: PositiveInt = 1024
-    max_schema_bytes: PositiveInt = 65536
-    """D-18: 64 KiB of the schema's JCS bytes."""
+    max_schema_bytes: PositiveInt = 16384
+    """The gateway's ``AI_MAX_SCHEMA_BYTES`` default, measured as it measures."""
     max_properties: PositiveInt = 200
-    """D-18: 200 properties."""
-    max_string_chars: PositiveInt = 4096
+    """D-18: 200 properties, counted over every level."""
+    max_string_chars: Annotated[int, Field(ge=1, le=MAX_STRING_CHARS_CEILING)] = 4096
     """The longest string value, where the schema sets no smaller ``maxLength``."""
-    max_array_items: PositiveInt = 100
-    max_output_bytes: PositiveInt = 65536
+    max_array_items: Annotated[int, Field(ge=1, le=MAX_ARRAY_ITEMS_CEILING)] = 100
+    """The longest array; the gateway's dialect has no ``maxItems``."""
+    max_output_bytes: Annotated[int, Field(ge=1, le=MAX_OUTPUT_BYTES_CEILING)] = 65536
     """The JCS bytes of the kept fields' values."""
 
 
@@ -182,7 +229,7 @@ class ExtractionPlan(_Model):
     input: Annotated[str, StringConstraints(min_length=1)]
     excerpts: Items[Excerpt] = ()
     truncated: bool = False
-    """True when the selection stopped before the document's last block."""
+    """True when a non-empty block of the document is not sent whole."""
 
     def request_fields(self) -> dict[str, object]:
         """``profile_key``, ``input``, ``schema_name`` and ``json_schema``."""
@@ -199,6 +246,7 @@ class ExtractionValidation(_Model):
 
     result: ExtractionResult
     dropped_fields: NonNegativeInt = 0
+    """Undeclared fields dropped, counted at every level."""
 
 
 class StructuredOutputLike(Protocol):
@@ -236,64 +284,101 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+class _PropertyBudget:
+    """The properties left to declare, counted over every level."""
+
+    def __init__(self, limit: int) -> None:
+        self.left = limit
+
+    def take(self, count: int) -> None:
+        self.left -= count
+        if self.left < 0:
+            raise _refuse("too many properties")
+
+
 def check_extraction_schema(
     schema: Mapping[str, object], limits: ExtractionLimits | None = None
 ) -> None:
     """Raise :class:`ExtractionError` ``schema_refused`` unless ``schema`` is D-18."""
     limits = limits or ExtractionLimits()
-    _check_root(schema, limits)
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or not properties:
-        raise _refuse("properties is a non-empty object")
-    if len(properties) > limits.max_properties:
-        raise _refuse("too many properties")
-    for name, node in properties.items():
-        if not _IDENTIFIER.fullmatch(name):
-            raise _refuse("a property name is not an identifier")
-        _check_property(name, node)
-    _check_required(schema.get("required", []), properties)
-    if not isinstance(schema.get("additionalProperties", True), bool):
-        raise _refuse("additionalProperties is a boolean")
+    _check_size(schema, limits)
+    if schema.get("type") != "object" or set(schema) - _KEYWORDS["object"]:
+        raise _refuse("the root is an object schema with D-18 keywords only")
+    _check_object("", schema, 0, _PropertyBudget(limits.max_properties))
 
 
-def _check_root(schema: Mapping[str, object], limits: ExtractionLimits) -> None:
+def _check_size(schema: Mapping[str, object], limits: ExtractionLimits) -> None:
+    """The gateway's measure: compact JSON, ``ensure_ascii=False``, UTF-8."""
     try:
-        size = _jcs_length(schema)
+        _jcs_length(schema)
+        encoded = json.dumps(
+            schema, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
     except (TypeError, ValueError):
         raise _refuse("the schema is not a finite JSON value") from None
-    if size > limits.max_schema_bytes:
+    if len(encoded) > limits.max_schema_bytes:
         raise _refuse("the schema is too large")
-    if schema.get("type") != "object" or set(schema) - _ROOT_KEYWORDS:
-        raise _refuse("the root is an object schema with D-18 keywords only")
-    _check_description(schema)
 
 
-def _check_required(required: object, properties: Mapping[str, object]) -> None:
+def _check_object(
+    path: str, node: Mapping[str, object], depth: int, budget: _PropertyBudget
+) -> None:
+    where = path or "the root"
+    _check_description(node)
+    properties = node.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        raise _refuse(f"{where}: properties is a non-empty object")
+    budget.take(len(properties))
+    for name, child in properties.items():
+        if not _IDENTIFIER.fullmatch(name):
+            raise _refuse(f"{where}: a property name is not an identifier")
+        _check_property(f"{path}{name}", child, depth + 1, budget)
+    _check_required(where, node.get("required", []), properties)
+    if not isinstance(node.get("additionalProperties", True), bool):
+        raise _refuse(f"{where}: additionalProperties is a boolean")
+
+
+def _check_required(
+    where: str, required: object, properties: Mapping[str, object]
+) -> None:
     if (
         not isinstance(required, list)
         or len(set(map(str, required))) != len(required)
         or not all(isinstance(r, str) and r in properties for r in required)
     ):
-        raise _refuse("required names declared properties once")
+        raise _refuse(f"{where}: required names declared properties once")
 
 
-def _check_property(name: str, node: object) -> None:
+def _check_property(
+    name: str, node: object, depth: int, budget: _PropertyBudget
+) -> None:
+    if depth > MAX_SCHEMA_DEPTH:
+        raise _refuse(f"{name}: the schema nests deeper than {MAX_SCHEMA_DEPTH}")
     if not isinstance(node, dict):
         raise _refuse(f"{name}: a property is an object schema")
     kind = node.get("type")
     if not isinstance(kind, str) or kind not in _PROPERTY_TYPES:
-        raise _refuse(f"{name}: type is string, number, integer, boolean or array")
-    _check_node(name, node, str(kind))
-    if kind == "array":
-        items = node.get("items")
-        if not isinstance(items, dict) or items.get("type") != "string":
-            raise _refuse(f"{name}: an array's items are strings")
-        _check_node(name, items, "string")
-
-
-def _check_node(name: str, node: Mapping[str, object], kind: str) -> None:
+        raise _refuse(
+            f"{name}: type is string, number, integer, boolean, object or array"
+        )
     if set(node) - _KEYWORDS[kind]:
         raise _refuse(f"{name}: a keyword outside the D-18 dialect")
+    if kind == "object":
+        _check_object(f"{name}/", node, depth, budget)
+    elif kind == "array":
+        _check_items(name, node.get("items"), depth, budget)
+    else:
+        _check_primitive(name, node, kind)
+
+
+def _check_items(name: str, items: object, depth: int, budget: _PropertyBudget) -> None:
+    if not isinstance(items, dict) or items.get("type") == "array":
+        raise _refuse(f"{name}: an array's items are a primitive or an object")
+    _check_description(items)
+    _check_property(f"{name}[]", items, depth + 1, budget)
+
+
+def _check_primitive(name: str, node: Mapping[str, object], kind: str) -> None:
     _check_description(node)
     _check_enum(name, node, kind)
     _check_range(name, node, ("minimum", "maximum"), _is_number)
@@ -333,6 +418,56 @@ def _check_range(
         raise _refuse(f"{name}: {keywords[0]} is above {keywords[1]}")
 
 
+# --- relevance --------------------------------------------------------------------
+
+
+def _terms(text: str) -> set[str]:
+    """Accent- and case-folded words of two or more letters or digits."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    folded = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return set(_WORD.findall(folded.casefold()))
+
+
+def _query_texts(node: Mapping[str, object]) -> Iterator[str]:
+    """Every property name, description and string enum member of ``node``."""
+    description = node.get("description")
+    if isinstance(description, str):
+        yield description
+    enum = node.get("enum")
+    if isinstance(enum, list):
+        yield from (member for member in enum if isinstance(member, str))
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        for name, child in properties.items():
+            yield _CAMEL.sub(" ", str(name))
+            if isinstance(child, dict):
+                yield from _query_texts(child)
+    items = node.get("items")
+    if isinstance(items, dict):
+        yield from _query_texts(items)
+
+
+def _query(schema: Mapping[str, object]) -> frozenset[str]:
+    terms: set[str] = set()
+    for text in _query_texts(schema):
+        terms |= _terms(text)
+    return frozenset(terms)
+
+
+def _scores(texts: Sequence[str], query: frozenset[str]) -> list[Fraction]:
+    """Each text's sum of ``len(texts) / document frequency`` over its query terms."""
+    present = [_terms(text) & query for text in texts]
+    frequency: dict[str, int] = {}
+    for terms in present:
+        for term in terms:
+            frequency[term] = frequency.get(term, 0) + 1
+    count = len(texts)
+    return [
+        sum((Fraction(count, frequency[t]) for t in terms), Fraction(0))
+        for terms in present
+    ]
+
+
 # --- planning ---------------------------------------------------------------------
 
 
@@ -363,53 +498,59 @@ def _excerpt(excerpt: Excerpt) -> dict[str, object]:
     return excerpt.model_dump()
 
 
-def _blocks(document: ParsedDocument) -> Iterator[tuple[int, str, str]]:
-    for page in document.pages:
-        for block in page.blocks:
-            if block.text.strip():
-                yield page.page_number, block.block_id, block.text
+def _blocks(document: ParsedDocument) -> list[Excerpt]:
+    """Every non-empty block, whole, in reading order."""
+    return [
+        Excerpt(page_number=page.page_number, block_id=block.block_id, text=block.text)
+        for page in document.pages
+        for block in page.blocks
+        if block.text.strip()
+    ]
 
 
-def _cut(page_number: int, block_id: str, text: str, room: int) -> Excerpt | None:
-    """The excerpt of the longest head of ``text`` whose JCS fits ``room``."""
+def _cut(block: Excerpt, room: int) -> Excerpt | None:
+    """The excerpt of the longest head of ``block`` whose JCS fits ``room``."""
+    text = block.text
     low, high = 0, len(text)
     while low < high:
         middle = (low + high + 1) // 2
-        candidate = Excerpt(
-            page_number=page_number,
-            block_id=block_id,
-            text=text[:middle],
-            truncated=True,
-        )
+        candidate = block.model_copy(update={"text": text[:middle], "truncated": True})
         if _encoded_length(_excerpt(candidate)) <= room:
             low = middle
         else:
             high = middle - 1
     if not text[:low].strip():
         return None
-    return Excerpt(
-        page_number=page_number, block_id=block_id, text=text[:low], truncated=True
-    )
+    return block.model_copy(update={"text": text[:low], "truncated": True})
+
+
+def _order(blocks: Sequence[Excerpt], schema: Mapping[str, object]) -> list[int]:
+    """The first blocks, then the rest by score, ties in reading order."""
+    scores = _scores([block.text for block in blocks], _query(schema))
+    rest = sorted(range(HEAD_EXCERPTS, len(blocks)), key=lambda i: (-scores[i], i))
+    return list(range(min(HEAD_EXCERPTS, len(blocks)))) + rest
 
 
 def _select(
-    document: ParsedDocument, room: int, limits: ExtractionLimits
-) -> tuple[list[Excerpt], bool]:
-    selected: list[Excerpt] = []
-    for page_number, block_id, text in _blocks(document):
-        if len(selected) == limits.max_excerpts:
-            return selected, True
-        excerpt = Excerpt(page_number=page_number, block_id=block_id, text=text)
-        cost = _encoded_length(_excerpt(excerpt)) + (1 if selected else 0)
+    blocks: Sequence[Excerpt], order: Sequence[int], room: int, limits: ExtractionLimits
+) -> dict[int, Excerpt]:
+    """Take whole blocks in ``order`` while they fit; cut the first one skipped."""
+    chosen: dict[int, Excerpt] = {}
+    skipped: int | None = None
+    for index in order:
+        if len(chosen) == limits.max_excerpts:
+            return chosen
+        cost = _encoded_length(_excerpt(blocks[index])) + (1 if chosen else 0)
         if cost <= room:
-            selected.append(excerpt)
+            chosen[index] = blocks[index]
             room -= cost
-            continue
-        head = _cut(page_number, block_id, text, room - (1 if selected else 0))
+        elif skipped is None:
+            skipped = index
+    if skipped is not None:
+        head = _cut(blocks[skipped], room - (1 if chosen else 0))
         if head is not None:
-            selected.append(head)
-        return selected, True
-    return selected, False
+            chosen[skipped] = head
+    return chosen
 
 
 def plan_extraction(
@@ -437,7 +578,10 @@ def plan_extraction(
         raise ExtractionError(
             "input_budget", "max_input_chars cannot hold an empty request"
         )
-    excerpts, truncated = _select(document, room, limits)
+    blocks = _blocks(document)
+    chosen = _select(blocks, _order(blocks, schema), room, limits)
+    excerpts = [chosen[index] for index in sorted(chosen)]
+    truncated = len(excerpts) < len(blocks) or any(e.truncated for e in excerpts)
     text = "".join(
         iter_canonical(
             _envelope(document.media_type, [_excerpt(e) for e in excerpts], truncated)
@@ -503,73 +647,107 @@ def _same(a: object, b: object) -> bool:
     return a == b
 
 
-def _scalar(
-    name: str, node: Mapping[str, object], value: object, limits: ExtractionLimits
-) -> None:
-    kind = str(node["type"])
-    if not _TYPES[kind](value):
-        raise _reject(f"{name}: the value is not a {kind}")
-    enum = node.get("enum")
-    if isinstance(enum, list) and not any(_same(value, member) for member in enum):
-        raise _reject(f"{name}: the value is outside the enum")
-    if kind == "string":
-        _string(name, node, str(value), limits)
-    elif kind != "boolean":
-        _bounded(name, node, value)
-
-
 def _bounded(name: str, node: Mapping[str, object], value: object) -> None:
     low, high = node.get("minimum"), node.get("maximum")
     if (low is not None and value < low) or (high is not None and value > high):  # type: ignore[operator]
         raise _reject(f"{name}: the value is outside minimum/maximum")
 
 
-def _string(
-    name: str, node: Mapping[str, object], value: str, limits: ExtractionLimits
-) -> None:
-    low, high = node.get("minLength", 0), node.get("maxLength")
-    if len(value) < low or (high is not None and len(value) > high):  # type: ignore[operator]
-        raise _reject(f"{name}: the value is outside minLength/maxLength")
-    if len(value) > limits.max_string_chars:
-        raise _reject(f"{name}: the value is over max_string_chars")
-    check = _FORMATS.get(str(node.get("format")))
-    if check is not None and not check(value):
-        raise _reject(f"{name}: the value is not a valid {node['format']}")
+class _Walk:
+    """One validation of an output: its limits and the undeclared fields dropped."""
 
+    def __init__(self, limits: ExtractionLimits) -> None:
+        self.limits = limits
+        self.dropped = 0
 
-def _value(
-    name: str, node: Mapping[str, object], value: object, limits: ExtractionLimits
-) -> FieldValue:
-    if node["type"] != "array":
-        _scalar(name, node, value, limits)
+    def fields(
+        self, path: str, node: Mapping[str, object], value: object
+    ) -> dict[str, FieldValue]:
+        """An object's declared fields, checked; undeclared ones dropped."""
+        if not isinstance(value, Mapping):
+            raise _reject(f"{path or 'the output'}: the value is not an object")
+        properties = node["properties"]
+        assert isinstance(properties, dict)  # nosec B101 - checked by the schema check
+        required = node.get("required", [])
+        assert isinstance(required, list)  # nosec B101 - checked by the schema check
+        for name in required:
+            if name not in value:
+                raise _reject(f"{path}{name}: a required field is missing")
+        kept: dict[str, FieldValue] = {}
+        for name, item in value.items():
+            if name not in properties:
+                self.dropped += 1
+                continue
+            kept[name] = self.value(f"{path}{name}", properties[name], item)
+        return dict(sorted(kept.items()))
+
+    def value(self, name: str, node: Mapping[str, object], value: object) -> FieldValue:
+        kind = node["type"]
+        if kind == "object":
+            return self.fields(f"{name}/", node, value)
+        if kind == "array":
+            return self.array(name, node, value)
+        self.primitive(name, node, value)
         return value  # type: ignore[return-value]
-    if not isinstance(value, list | tuple):
-        raise _reject(f"{name}: the value is not an array")
-    if len(value) > limits.max_array_items:
-        raise _reject(f"{name}: the array is over max_array_items")
-    items = node["items"]
-    assert isinstance(items, dict)  # nosec B101 - checked by check_extraction_schema
-    for item in value:
-        _scalar(name, items, item, limits)
-    return tuple(value)
+
+    def array(self, name: str, node: Mapping[str, object], value: object) -> FieldValue:
+        if not isinstance(value, list | tuple):
+            raise _reject(f"{name}: the value is not an array")
+        if len(value) > self.limits.max_array_items:
+            raise _reject(f"{name}: the array is over max_array_items")
+        items = node["items"]
+        assert isinstance(items, dict)  # nosec B101 - checked by the schema check
+        return tuple(self.value(f"{name}[]", items, item) for item in value)
+
+    def primitive(self, name: str, node: Mapping[str, object], value: object) -> None:
+        kind = str(node["type"])
+        if not _TYPES[kind](value):
+            raise _reject(f"{name}: the value is not a {kind}")
+        enum = node.get("enum")
+        if isinstance(enum, list) and not any(_same(value, member) for member in enum):
+            raise _reject(f"{name}: the value is outside the enum")
+        if kind == "string":
+            self.string(name, node, str(value))
+        elif kind != "boolean":
+            _bounded(name, node, value)
+
+    def string(self, name: str, node: Mapping[str, object], value: str) -> None:
+        low, high = node.get("minLength", 0), node.get("maxLength")
+        if len(value) < low or (high is not None and len(value) > high):  # type: ignore[operator]
+            raise _reject(f"{name}: the value is outside minLength/maxLength")
+        if len(value) > self.limits.max_string_chars:
+            raise _reject(f"{name}: the value is over max_string_chars")
+        check = _FORMATS.get(str(node.get("format")))
+        if check is not None and not check(value):
+            raise _reject(f"{name}: the value is not a valid {node['format']}")
+
+
+def _leaves(value: FieldValue) -> Iterator[FieldValue]:
+    """Every primitive in ``value``, in order."""
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from _leaves(child)
+    elif isinstance(value, tuple):
+        for child in value:
+            yield from _leaves(child)
+    else:
+        yield value
 
 
 def _provenance(
     value: FieldValue, excerpts: Sequence[Excerpt]
 ) -> tuple[Provenance, ...]:
-    strings = list(value) if isinstance(value, tuple) else [value]
+    leaves = list(_leaves(value))
     found: list[Provenance] = []
-    unmatched = not strings
-    for string in strings:
+    unmatched = not leaves
+    for leaf in leaves:
         hits = [
-            e
-            for e in excerpts
-            if isinstance(string, str) and string and string in e.text
+            e for e in excerpts if isinstance(leaf, str) and leaf and leaf in e.text
         ]
         if not hits:
             unmatched = True
             continue
-        found.append(_from(hits, quote=str(string)))
+        found.append(_from(hits, quote=str(leaf)))
     if unmatched and excerpts:
         found.append(_from(excerpts, quote=None))
     return tuple(found)
@@ -601,32 +779,17 @@ def validate_extraction(
     """
     limits = limits or ExtractionLimits()
     check_extraction_schema(schema, limits)
-    output = result.output
-    if not isinstance(output, Mapping):
-        raise _reject("the output is not an object")
-    properties = schema["properties"]
-    assert isinstance(properties, dict)  # nosec B101 - checked above
-    required = schema.get("required", [])
-    assert isinstance(required, list)  # nosec B101 - checked above
-    for name in required:
-        if name not in output:
-            raise _reject(f"{name}: a required field is missing")
-    values: dict[str, FieldValue] = {}
-    dropped = 0
-    for name, value in output.items():
-        if name not in properties:
-            dropped += 1
-            continue
-        values[name] = _value(name, properties[name], value, limits)
+    walk = _Walk(limits)
+    values = walk.fields("", schema, result.output)
     if _jcs_length(values) > limits.max_output_bytes:
         raise _reject("the output is over max_output_bytes")
     fields = {
         name: ExtractedField(value=value, provenance=_provenance(value, excerpts))
-        for name, value in sorted(values.items())
+        for name, value in values.items()
     }
     return ExtractionValidation(
         result=ExtractionResult(
             extractor=EXTRACTOR, extractor_version=__version__, fields=fields
         ),
-        dropped_fields=dropped,
+        dropped_fields=walk.dropped,
     )
