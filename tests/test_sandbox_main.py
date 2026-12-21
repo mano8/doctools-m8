@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import functools
 import json
 import os
 import stat
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ai_sdk_m8.signed import generate_seed, write_seed_file
+from ai_sdk_m8.signed import SeedFileError, generate_seed, write_seed_file
 
 from doctools_m8.sandbox import __main__ as entry
 from doctools_m8.sandbox import seccomp, startup
@@ -175,6 +176,80 @@ def test_a_start_that_fails_after_holding_releases_the_range(
         monkeypatch.setattr(startup, name, lambda *args, **kwargs: None)
     env = dict(deployment, WORKER_SANDBOX_ATTESTATION_KEY_FILE=str(tmp_path / "none"))
     work = tmp_path / "work"
-    with pytest.raises(OSError):
+    with pytest.raises(SeedFileError, match="not readable"):
         entry.start(env, work_root=str(work))
     assert not held_now(work / "alpha" / ".admission" / "uids-200000-1000")
+
+
+# -- the attestation seed's form (T42b, ai-sdk-m8 >= 0.3.2) -----------------------
+
+
+def _seed_case(tmp_path: Path, case: str) -> str:
+    """A seed file in the form ``case`` names; return the path to configure."""
+    seed = tmp_path / "seed"
+    if case == "symlink":
+        link = tmp_path / "seed-link"
+        link.symlink_to(seed.name)
+        return str(link)
+    seed.chmod(int(case, 8))
+    return str(seed)
+
+
+@pytest.fixture
+def unasserted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[int]:
+    """``main`` reaches the seed: the start-up assertions pass, serving returns 0."""
+    for name in (
+        "prepare_process",
+        "assert_capabilities",
+        "assert_mounts",
+        "assert_volumes",
+        "seccomp_self_test",
+    ):
+        monkeypatch.setattr(startup, name, lambda *args, **kwargs: None)
+    served: list[int] = []
+    monkeypatch.setattr(Supervisor, "run_forever", lambda self: served.append(1) or 0)
+    start = functools.partial(entry.start, work_root=str(tmp_path / "work"))
+    monkeypatch.setattr(entry, "start", start)
+    return served
+
+
+@pytest.mark.parametrize(
+    ("case", "rule"),
+    [
+        ("0644", "no group or other permission bit"),
+        ("0640", "no group or other permission bit"),
+        ("symlink", "must not be a symbolic link"),
+    ],
+)
+def test_the_supervisor_refuses_a_seed_in_the_wrong_form(
+    tmp_path: Path,
+    deployment: dict[str, str],
+    unasserted: list[int],
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    rule: str,
+) -> None:
+    env = dict(
+        deployment, WORKER_SANDBOX_ATTESTATION_KEY_FILE=_seed_case(tmp_path, case)
+    )
+    assert entry.main(["prog", "run"], env) == 1
+    captured = capsys.readouterr()
+    refusal = json.loads(captured.err)
+    assert refusal["event"] == "refused" and rule in refusal["detail"]
+    assert '"started"' not in captured.out and unasserted == []
+    ranges = tmp_path / "work" / "alpha" / ".admission" / "uids-200000-1000"
+    assert not held_now(ranges)
+
+
+def test_the_supervisor_starts_with_a_0400_seed(
+    tmp_path: Path,
+    deployment: dict[str, str],
+    unasserted: list[int],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    env = dict(
+        deployment, WORKER_SANDBOX_ATTESTATION_KEY_FILE=_seed_case(tmp_path, "0400")
+    )
+    assert entry.main(["prog", "run"], env) == 0
+    assert json.loads(capsys.readouterr().out)["event"] == "started"
+    assert unasserted == [1]

@@ -278,6 +278,13 @@ handler (at 0 the handler still receives the child's memory). On
 every broker volume the supervisor holds its attempt-uid range
 (`WORKER_SANDBOX_UID_BASE`/`WORKER_SANDBOX_UID_COUNT`) for its lifetime, and
 it refuses to start while another live supervisor holds an overlapping one.
+The attestation seed (`WORKER_SANDBOX_ATTESTATION_KEY_FILE`, default
+`/run/secrets/sandbox_attestation_key`) is read once, through
+`ai_sdk_m8.signed.load_seed_file` (`ai-sdk-m8>=0.3.2`): the supervisor
+refuses to start, with a `refused` line naming the rule, on a symbolic link,
+anything but a regular file, any group or other permission bit, or any size
+but 32 bytes. Deploy it as `0400`, owned by the uid that reads it (media
+D-25: `0400 root`); `keygen` writes `0600`.
 The configuration is read from the environment
 (`SANDBOX_BROKERS`, `SANDBOX_CEILING_<CAP>`, `WORKER_SANDBOX_*`,
 `SANDBOX_FFPROBE_PATH`/`SANDBOX_FFPROBE_SHA256`,
@@ -291,9 +298,8 @@ the AI gateway signed. It needs no seed, reads no file and never compares a
 time; signatures go through `ai_sdk_m8.signed`.
 
 - `verify_attestation(record, *, public_keys, expected_parent)` verifies one
-  status record (its bytes or `{record, kid, sig}`) under the
-  `m8.doctools.sandbox-attestation.v1` domain, requires the expected parent
-  and `done`, and returns an `Attestation`.
+  status record under the `m8.doctools.sandbox-attestation.v1` domain,
+  requires the expected parent and `done`, and returns an `Attestation`.
 - `read_parse_plan(parse, result)` checks a `parse`'s `result.json` bytes
   against their attested digest, decodes them within fixed limits and
   returns the OCR plan, from which the caller recomputes `ocr_options_hash`
@@ -312,6 +318,13 @@ time; signatures go through `ai_sdk_m8.signed`.
   the final attested output, the chain identity (invocation ids, `kid`s,
   the receipt's `execution_id`), the receipt's `ocr_execution` and each
   stage's `runtime`.
+
+Pass each status file as its **bytes**, read as published. Only bytes go
+through the size cap and the strict parse, which refuses a duplicate key, a
+float or a non-finite constant (`malformed`). A mapping decoded with
+`json.loads` has already kept the last of two equal keys, so a file with a
+forged duplicate could pass: the decoded `{record, kid, sig}` form is for
+records the caller has already verified.
 
 Every refusal is a `ProvenanceError` whose `reason` is one of a closed set
 (`REASONS`).

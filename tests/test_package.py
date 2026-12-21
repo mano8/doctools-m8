@@ -64,8 +64,9 @@ def test_extras_match_the_scaffold_contract() -> None:
         return {re.split(r"[<>=!~ ]", d)[0] for d in extras[extra]}
 
     assert names("pdf") == {"pypdfium2"}
-    # The floor is the published release T42a pins (0.3.0), below the next minor.
-    sdk = ["ai-sdk-m8[jobcontext]>=0.3.0,<0.4.0"]
+    # The floor is the release whose seed loader refuses a link, a non-regular
+    # file and any group or other bit (0.3.2, T42b), below the next minor.
+    sdk = ["ai-sdk-m8[jobcontext]>=0.3.2,<0.4.0"]
     assert extras["sandbox"] == sdk
     assert "pyseccomp==0.1.2" in extras["test"]
     assert extras["provenance"] == sdk

@@ -342,7 +342,9 @@ def verify_document_chain(
     Verify one document-run attempt's provenance chain (media D-47 (4)).
 
     ``attestations`` are every status record the attempt produced (killed or
-    failed ones included: each is verified, then ignored); ``receipts`` the
+    failed ones included: each is verified, then ignored), each as the
+    status file's **bytes** (only bytes pass the size cap and the strict
+    parse; a decoded mapping is for records the caller already verified); ``receipts`` the
     gateway's compact OCR receipts; ``parse_result`` the bytes of the
     ``done`` ``parse``'s published ``result.json``, checked against its
     attested digest before they are read. Raises :class:`ProvenanceError`

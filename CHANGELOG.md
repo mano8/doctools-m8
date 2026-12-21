@@ -6,6 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `T42b`: the `sandbox` and `provenance` extras require
+  `ai-sdk-m8[jobcontext]>=0.3.2`, whose `load_seed_file` refuses a symbolic
+  link, a non-regular file, any group or other permission bit and any size
+  but 32 bytes. The supervisor therefore refuses to start on such a seed,
+  with a `refused` line naming the rule (deploy it `0400`). The verifiers and
+  the README name the status file's bytes as the input for untrusted files:
+  only bytes pass the strict parse that refuses a duplicate key.
+
 ### Added
 
 - `doctools_m8.ocr` (core, `T50`): `OcrPlanner.plan(document) -> OcrPlan`
