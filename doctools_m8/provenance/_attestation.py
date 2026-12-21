@@ -242,10 +242,17 @@ class _ParseResult(BaseModel):
 
 @dataclass(frozen=True)
 class ParsePlan:
-    """A ``parse``'s attested OCR plan: the 1-based pages sent to OCR (every page, A3)."""
+    """
+    A ``parse``'s attested OCR plan: the 1-based pages sent to OCR (every page, A3).
+
+    ``format`` is the attested input format (``pdf``, ``txt``, …), which
+    :func:`~doctools_m8.provenance.verify_document_chain` needs to require a
+    whole-document plan (``T50b``).
+    """
 
     pages: int
     ocr_pages: tuple[int, ...]
+    format: str = ""
 
 
 def _result_limits(max_pages: int) -> DecoderLimits:
@@ -292,7 +299,7 @@ def read_parse_plan(parse: Attestation, result: bytes) -> ParsePlan:
     if len(inputs) != 1 or body.source_sha256 != inputs[0].sha256:
         raise ProvenanceError("result_invalid", "result.json names another source")
     _check_plan(body.ocr_pages, body.pages)
-    return ParsePlan(pages=body.pages, ocr_pages=body.ocr_pages)
+    return ParsePlan(pages=body.pages, ocr_pages=body.ocr_pages, format=body.format)
 
 
 def _check_attested(parse: Attestation, result: bytes) -> None:

@@ -24,6 +24,7 @@ Reason = Literal[
     "outputs_invalid",
     "result_invalid",
     "ocr_plan_skipped",
+    "ocr_plan_incomplete",
     "expectation_missing",
     "receipt_issuer",
     "receipt_mismatch",
@@ -41,6 +42,9 @@ Why a record, a receipt or a chain was refused.
   ``stage_missing``, ``stage_extra``, ``ordinal_order`` — the stage graph;
 * ``source_mismatch``, ``params_mismatch``, ``outputs_invalid``,
   ``result_invalid``, ``ocr_plan_skipped`` — the ``parse`` record;
+* ``ocr_plan_incomplete`` — a run with OCR whose PDF plan is not every page
+  (amendment A3, ``T50b``): a chain from a pre-A3 ``0.2.0`` sandbox, which
+  planned only the pages without a text layer, is refused;
 * ``expectation_missing`` — the OCR path without the caller's OCR
   expectations;
 * ``receipt_issuer``, ``receipt_mismatch`` — the gateway receipt;
