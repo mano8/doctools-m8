@@ -30,7 +30,10 @@ from doctools_m8.artifact import (
     write_chunks,
 )
 from doctools_m8.chunking import (
+    MAX_TOKENS_PER_CHUNK_MAX,
+    OVERLAP_TOKENS_MAX,
     SEPARATOR,
+    TARGET_TOKENS_MAX,
     BlockSpan,
     ChunkingError,
     ChunkingOptions,
@@ -481,6 +484,93 @@ def test_more_than_max_chunks_fails() -> None:
 def test_options_are_validated(fields: dict[str, int]) -> None:
     with pytest.raises(ValidationError):
         ChunkingOptions(**fields)
+
+
+def test_the_maxima_are_the_accepted_values() -> None:
+    assert (TARGET_TOKENS_MAX, MAX_TOKENS_PER_CHUNK_MAX, OVERLAP_TOKENS_MAX) == (
+        4_096,
+        8_192,
+        1_024,
+    )
+
+
+def test_the_defaults_are_unchanged() -> None:
+    options = ChunkingOptions()
+    assert (
+        options.target_tokens,
+        options.max_tokens_per_chunk,
+        options.overlap_tokens,
+        options.max_chunks,
+    ) == (400, 512, 48, 100_000)
+
+
+AT_MAXIMA = {
+    "target_tokens": TARGET_TOKENS_MAX,
+    "max_tokens_per_chunk": MAX_TOKENS_PER_CHUNK_MAX,
+    "overlap_tokens": OVERLAP_TOKENS_MAX,
+}
+
+
+def test_every_size_is_accepted_at_its_maximum() -> None:
+    options = ChunkingOptions(**AT_MAXIMA)
+    assert options.model_dump(exclude={"max_chunks"}) == AT_MAXIMA
+
+
+@pytest.mark.parametrize("field", sorted(AT_MAXIMA))
+def test_each_size_is_refused_just_above_its_maximum(field: str) -> None:
+    with pytest.raises(ValidationError, match="less than or equal to"):
+        ChunkingOptions(**{**AT_MAXIMA, field: AT_MAXIMA[field] + 1})
+
+
+WORDS = st.lists(
+    st.text(
+        alphabet=st.sampled_from(list("abcdefghij.,!?\n中")), min_size=1, max_size=12
+    ),
+    min_size=1,
+    max_size=40,
+)
+
+
+@st.composite
+def long_documents(draw: st.DrawFn) -> ParsedDocument:
+    """Documents long enough that chunks at the maxima are cut and overlap."""
+    pages = []
+    for _ in range(draw(st.integers(1, 3))):
+        blocks = []
+        for _ in range(draw(st.integers(1, 3))):
+            kind = draw(st.sampled_from(KINDS))
+            words = draw(WORDS)
+            repeat = draw(st.integers(1, 1_500))
+            blocks.append((kind, " ".join(words * repeat)[:60_000]))
+        pages.append(blocks)
+    return doc(*pages)
+
+
+@st.composite
+def chunkers_at_maxima(draw: st.DrawFn) -> StructuralChunker:
+    target = draw(st.integers(TARGET_TOKENS_MAX - 64, TARGET_TOKENS_MAX))
+    options = ChunkingOptions(
+        target_tokens=target,
+        max_tokens_per_chunk=draw(st.sampled_from([target, MAX_TOKENS_PER_CHUNK_MAX])),
+        overlap_tokens=draw(st.sampled_from([0, OVERLAP_TOKENS_MAX])),
+        max_chunks=1_000_000,
+    )
+    tokenizers: list[Tokenizer] = [EstimatingTokenizer(), CharTokenizer()]
+    return StructuralChunker(options, tokenizer=draw(st.sampled_from(tokenizers)))
+
+
+@settings(max_examples=40, deadline=None)
+@given(long_documents(), chunkers_at_maxima())
+def test_the_t51_properties_hold_at_the_maxima(
+    document: ParsedDocument, chunker: StructuralChunker
+) -> None:
+    chunks = check_invariants(chunker, document)
+    longest = max(len(block.text) for page in document.pages for block in page.blocks)
+    if (
+        isinstance(chunker.tokenizer, CharTokenizer)
+        and longest > MAX_TOKENS_PER_CHUNK_MAX
+    ):
+        assert len(chunks) > 1
 
 
 def test_it_is_a_chunker_with_revision_inputs() -> None:

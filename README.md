@@ -68,7 +68,11 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   `EstimatingTokenizer` is a deterministic, conservative estimate that needs
   no model files. `name`, `version`, `tokenizer_version` and `config` are the
   chunker inputs of `chunk_revision`; `max_chunks` is a limit, not part of
-  `config`.
+  `config`. The sizes are the caller's, each within a fixed maximum:
+  `target_tokens` ≤ 4 096, `max_tokens_per_chunk` ≤ 8 192 and
+  `overlap_tokens` ≤ 1 024 (`TARGET_TOKENS_MAX`, `MAX_TOKENS_PER_CHUNK_MAX`,
+  `OVERLAP_TOKENS_MAX`). A larger value is refused when `ChunkingOptions` is
+  built.
 - `doctools_m8.extraction` — metadata extraction planning and validation.
   `check_extraction_schema(schema)` accepts only the D-18 dialect: an object
   root whose properties are `string`, `number`, `integer`, `boolean` or an

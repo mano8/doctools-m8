@@ -29,6 +29,12 @@ before. Each character of a block is therefore in exactly one chunk, or in
 two adjacent chunks when it is in an overlap. :meth:`StructuralChunker.spans`
 returns those spans.
 
+**Bounded sizes (``T51a``).** The sizes are the caller's (defaults 400, 512
+and 48), but each has a fixed maximum, so no configured value can exhaust a
+worker: :data:`TARGET_TOKENS_MAX`, :data:`MAX_TOKENS_PER_CHUNK_MAX` and
+:data:`OVERLAP_TOKENS_MAX`. A value above its maximum is refused when the
+options are built.
+
 **Limits fail; they never truncate.** A chunk counting more than
 ``max_tokens_per_chunk`` (one character over the cap, or a tokenizer that
 is not monotone) and more than ``max_chunks`` chunks raise
@@ -61,7 +67,10 @@ from doctools_m8.models import (
 from doctools_m8.protocols import Tokenizer
 
 __all__ = [
+    "MAX_TOKENS_PER_CHUNK_MAX",
+    "OVERLAP_TOKENS_MAX",
     "SEPARATOR",
+    "TARGET_TOKENS_MAX",
     "BlockSpan",
     "ChunkingError",
     "ChunkingOptions",
@@ -71,6 +80,13 @@ __all__ = [
 
 SEPARATOR: Final = "\n\n"
 """The text between two blocks of one chunk."""
+
+TARGET_TOKENS_MAX: Final = 4_096
+"""The largest ``ChunkingOptions.target_tokens`` a caller may set (``T51a``)."""
+MAX_TOKENS_PER_CHUNK_MAX: Final = 8_192
+"""The largest ``ChunkingOptions.max_tokens_per_chunk`` (``T51a``)."""
+OVERLAP_TOKENS_MAX: Final = 1_024
+"""The largest ``ChunkingOptions.overlap_tokens`` (``T51a``)."""
 
 _STRUCTURAL: Final[Mapping[BlockKind, ChunkKind]] = {
     "table": "table",
@@ -131,14 +147,16 @@ class ChunkingOptions(BaseModel):
     """
     The sizes of :class:`StructuralChunker`, in tokens.
 
-    ``overlap_tokens < target_tokens <= max_tokens_per_chunk``.
+    ``overlap_tokens < target_tokens <= max_tokens_per_chunk``, and each size
+    is at most its fixed maximum: :data:`TARGET_TOKENS_MAX`,
+    :data:`MAX_TOKENS_PER_CHUNK_MAX` and :data:`OVERLAP_TOKENS_MAX`.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    target_tokens: PositiveInt = 400
-    max_tokens_per_chunk: PositiveInt = 512
-    overlap_tokens: Annotated[int, Field(ge=0)] = 48
+    target_tokens: Annotated[int, Field(ge=1, le=TARGET_TOKENS_MAX)] = 400
+    max_tokens_per_chunk: Annotated[int, Field(ge=1, le=MAX_TOKENS_PER_CHUNK_MAX)] = 512
+    overlap_tokens: Annotated[int, Field(ge=0, le=OVERLAP_TOKENS_MAX)] = 48
     max_chunks: PositiveInt = 100_000
     """A limit, not configuration: exceeding it fails instead of changing output."""
 
