@@ -33,7 +33,15 @@ rounding can reorder blocks). The document's first :data:`HEAD_EXCERPTS`
 blocks always come first; then the rest, best score first, ties in reading
 order. Blocks are taken in that order while they fit ``max_input_chars``
 and ``max_excerpts``; a block that does not fit whole is skipped, and the
-first one skipped is cut to the room left at the end. The excerpts are then
+first one skipped is cut to the room left at the end.
+
+**The caller's choices (``T52b``).** :class:`ExtractionOptions` changes
+each of these, its defaults being the behaviour above: the relevance method
+(``rarity``, Okapi ``bm25``, or ``semantic``: cosine similarity over vectors
+the caller computes for :func:`embedding_inputs`, since this module makes no
+call), the number of first blocks taken first (0 to
+:data:`HEAD_EXCERPTS_MAX`), and whether a block that does not fit is
+skipped or ends the selection. The excerpts are then
 sent in reading order, each with its page number. The request's ``input`` is
 the JCS text of ``{"v": 1, "task": TASK, "document": {"media_type",
 "truncated", "excerpts": [{"page_number", "block_id", "text",
@@ -60,10 +68,11 @@ import json
 import math
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date, datetime
 from fractions import Fraction
-from typing import Annotated, Final, Protocol
+from typing import Annotated, Final, Literal, Protocol
 
 from pydantic import (
     BaseModel,
@@ -90,8 +99,11 @@ from doctools_m8.models import (
 )
 
 __all__ = [
+    "BM25_B",
+    "BM25_K1",
     "EXTRACTOR",
     "HEAD_EXCERPTS",
+    "HEAD_EXCERPTS_MAX",
     "INPUT_VERSION",
     "MAX_ARRAY_ITEMS_CEILING",
     "MAX_OUTPUT_BYTES_CEILING",
@@ -101,10 +113,12 @@ __all__ = [
     "Excerpt",
     "ExtractionError",
     "ExtractionLimits",
+    "ExtractionOptions",
     "ExtractionPlan",
     "ExtractionValidation",
     "StructuredOutputLike",
     "check_extraction_schema",
+    "embedding_inputs",
     "plan_extraction",
     "validate_extraction",
 ]
@@ -131,7 +145,16 @@ gateway's ``AI_MAX_SCHEMA_DEPTH`` default (8).
 """
 
 HEAD_EXCERPTS: Final = 3
-"""How many of the document's first blocks every selection starts with."""
+"""The default number of the document's first blocks a selection starts with."""
+
+HEAD_EXCERPTS_MAX: Final = 64
+"""The most first blocks a caller may ask to send first (``T52b``)."""
+
+BM25_K1: Final = 1.2
+"""Okapi BM25's term-frequency saturation, the usual value."""
+
+BM25_B: Final = 0.75
+"""Okapi BM25's length normalisation, the usual value."""
 
 MAX_STRING_CHARS_CEILING: Final = 16_384
 """The largest ``ExtractionLimits.max_string_chars`` a caller may set."""
@@ -173,7 +196,10 @@ class ExtractionError(ValueError):
 
     ``code`` is ``schema_refused`` (the schema is outside D-18),
     ``input_budget`` (``max_input_chars`` cannot hold an empty request),
-    ``invalid_text`` (a block's text is not valid Unicode) or
+    ``invalid_text`` (a block's text is not valid Unicode),
+    ``embeddings_missing`` (the ``semantic`` method without vectors),
+    ``embeddings_invalid`` (vectors that are not one finite, non-zero-length,
+    equal-dimension vector per :func:`embedding_inputs` text) or
     ``result_rejected`` (the output breaks the schema or the limits). The
     detail names the rule and the schema's field, never an output value.
     """
@@ -204,6 +230,36 @@ class ExtractionLimits(_Model):
     """The longest array; the gateway's dialect has no ``maxItems``."""
     max_output_bytes: Annotated[int, Field(ge=1, le=MAX_OUTPUT_BYTES_CEILING)] = 65536
     """The JCS bytes of the kept fields' values."""
+
+
+class ExtractionOptions(_Model):
+    """
+    How the excerpts are chosen (``T52b``): the caller's choice.
+
+    Each default is the ``T52a`` behaviour, so default options give the same
+    plans.
+    """
+
+    relevance: Literal["rarity", "bm25", "semantic"] = "rarity"
+    """
+    How blocks after the head are ranked against the schema's query terms:
+
+    * ``rarity`` — the sum of ``blocks / blocks containing the term`` over the
+      query terms a block contains (exact fractions; the default);
+    * ``bm25`` — Okapi BM25 (:data:`BM25_K1`, :data:`BM25_B`), which also
+      weighs how often a term occurs and the block's length;
+    * ``semantic`` — the cosine similarity between the query's vector and
+      each block's, from vectors the caller computed for
+      :func:`embedding_inputs` (doctools makes no call).
+    """
+    head_excerpts: Annotated[int, Field(ge=0, le=HEAD_EXCERPTS_MAX)] = HEAD_EXCERPTS
+    """How many of the document's first blocks are taken first, unranked."""
+    overflow: Literal["skip", "stop"] = "skip"
+    """
+    When a block does not fit the room left: ``skip`` it and go on, cutting
+    the first one skipped into the room left at the end (the default), or
+    ``stop`` there and cut that block into the room left.
+    """
 
 
 class Excerpt(_Model):
@@ -421,11 +477,15 @@ def _check_range(
 # --- relevance --------------------------------------------------------------------
 
 
-def _terms(text: str) -> set[str]:
-    """Accent- and case-folded words of two or more letters or digits."""
+def _tokens(text: str) -> list[str]:
+    """Accent- and case-folded words of two or more letters or digits, in order."""
     decomposed = unicodedata.normalize("NFKD", text)
     folded = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return set(_WORD.findall(folded.casefold()))
+    return _WORD.findall(folded.casefold())
+
+
+def _terms(text: str) -> set[str]:
+    return set(_tokens(text))
 
 
 def _query_texts(node: Mapping[str, object]) -> Iterator[str]:
@@ -466,6 +526,90 @@ def _scores(texts: Sequence[str], query: frozenset[str]) -> list[Fraction]:
         sum((Fraction(count, frequency[t]) for t in terms), Fraction(0))
         for terms in present
     ]
+
+
+def _idf(counts: Sequence[Counter[str]]) -> dict[str, float]:
+    """BM25's inverse document frequency of every query term present."""
+    frequency = Counter(term for count in counts for term in count)
+    total = len(counts)
+    return {
+        term: math.log(1 + (total - df + 0.5) / (df + 0.5))
+        for term, df in frequency.items()
+    }
+
+
+def _bm25_score(
+    count: Counter[str], length: int, average: float, idf: dict[str, float]
+) -> float:
+    norm = BM25_K1 * (1 - BM25_B + BM25_B * length / average)
+    return sum(
+        idf[term] * tf * (BM25_K1 + 1) / (tf + norm)
+        for term, tf in sorted(count.items())
+    )
+
+
+def _bm25(texts: Sequence[str], query: frozenset[str]) -> list[float]:
+    """Each text's Okapi BM25 score over the query terms, the texts as the corpus."""
+    documents = [_tokens(text) for text in texts]
+    average = sum(len(words) for words in documents) / len(documents) or 1.0
+    counts = [Counter(word for word in words if word in query) for words in documents]
+    idf = _idf(counts)
+    return [
+        _bm25_score(count, len(words), average, idf)
+        for words, count in zip(documents, counts, strict=True)
+    ]
+
+
+def _invalid_embeddings(detail: str) -> ExtractionError:
+    return ExtractionError("embeddings_invalid", detail)
+
+
+def _vector(value: object) -> tuple[float, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, str | bytes):
+        raise _invalid_embeddings("a vector is a sequence of numbers")
+    numbers = tuple(value)
+    if not numbers or not all(_is_number(n) for n in numbers):
+        raise _invalid_embeddings("a vector holds finite numbers only")
+    return tuple(float(n) for n in numbers)
+
+
+def _vectors(
+    embeddings: Sequence[Sequence[float]] | None, count: int
+) -> list[tuple[float, ...]]:
+    """The query vector and ``count`` block vectors, checked."""
+    if embeddings is None:
+        raise ExtractionError(
+            "embeddings_missing",
+            "the semantic method needs the embedding_inputs vectors",
+        )
+    vectors = [_vector(value) for value in embeddings]
+    if len(vectors) != count + 1:
+        raise _invalid_embeddings("one vector per embedding_inputs text")
+    if len({len(vector) for vector in vectors}) != 1:
+        raise _invalid_embeddings("every vector has the same dimension")
+    return vectors
+
+
+def _unit(vector: Sequence[float]) -> tuple[float, ...] | None:
+    """``vector`` scaled to length 1 (``hypot`` neither under- nor overflows)."""
+    norm = math.hypot(*vector)
+    return tuple(v / norm for v in vector) if norm else None
+
+
+def _cosines(embeddings: Sequence[Sequence[float]] | None, count: int) -> list[float]:
+    """The query vector's cosine with each of ``count`` block vectors (0 if zero)."""
+    query, *rest = (_unit(vector) for vector in _vectors(embeddings, count))
+    if query is None:
+        raise _invalid_embeddings("the query vector is zero")
+    return [
+        math.fsum(q * v for q, v in zip(query, unit, strict=True)) if unit else 0.0
+        for unit in rest
+    ]
+
+
+def _query_text(schema: Mapping[str, object]) -> str:
+    """The query the ``semantic`` method embeds: the schema's query texts."""
+    return "\n".join(_query_texts(schema))
 
 
 # --- planning ---------------------------------------------------------------------
@@ -524,17 +668,47 @@ def _cut(block: Excerpt, room: int) -> Excerpt | None:
     return block.model_copy(update={"text": text[:low], "truncated": True})
 
 
-def _order(blocks: Sequence[Excerpt], schema: Mapping[str, object]) -> list[int]:
+def _relevance(
+    texts: Sequence[str],
+    head: int,
+    schema: Mapping[str, object],
+    options: ExtractionOptions,
+    embeddings: Sequence[Sequence[float]] | None,
+) -> Sequence[Fraction | float]:
+    """One score per text; the head's are unused (``semantic`` leaves them 0)."""
+    if options.relevance == "rarity":
+        return _scores(texts, _query(schema))
+    if options.relevance == "bm25":
+        return _bm25(texts, _query(schema)) if texts else []
+    return [0.0] * head + _cosines(embeddings, len(texts) - head)
+
+
+def _order(
+    blocks: Sequence[Excerpt],
+    schema: Mapping[str, object],
+    options: ExtractionOptions,
+    embeddings: Sequence[Sequence[float]] | None,
+) -> list[int]:
     """The first blocks, then the rest by score, ties in reading order."""
-    scores = _scores([block.text for block in blocks], _query(schema))
-    rest = sorted(range(HEAD_EXCERPTS, len(blocks)), key=lambda i: (-scores[i], i))
-    return list(range(min(HEAD_EXCERPTS, len(blocks)))) + rest
+    head = min(options.head_excerpts, len(blocks))
+    texts = [block.text for block in blocks]
+    scores = _relevance(texts, head, schema, options, embeddings)
+    rest = sorted(range(head, len(blocks)), key=lambda i: (-scores[i], i))
+    return list(range(head)) + rest
 
 
 def _select(
-    blocks: Sequence[Excerpt], order: Sequence[int], room: int, limits: ExtractionLimits
+    blocks: Sequence[Excerpt],
+    order: Sequence[int],
+    room: int,
+    limits: ExtractionLimits,
+    stop: bool,
 ) -> dict[int, Excerpt]:
-    """Take whole blocks in ``order`` while they fit; cut the first one skipped."""
+    """
+    Take whole blocks in ``order`` while they fit; cut the first one skipped.
+
+    With ``stop`` the selection ends at the first block that does not fit.
+    """
     chosen: dict[int, Excerpt] = {}
     skipped: int | None = None
     for index in order:
@@ -546,11 +720,36 @@ def _select(
             room -= cost
         elif skipped is None:
             skipped = index
+            if stop:
+                break
     if skipped is not None:
         head = _cut(blocks[skipped], room - (1 if chosen else 0))
         if head is not None:
             chosen[skipped] = head
     return chosen
+
+
+def embedding_inputs(
+    document: ParsedDocument,
+    schema: Mapping[str, object],
+    *,
+    options: ExtractionOptions | None = None,
+    limits: ExtractionLimits | None = None,
+) -> tuple[str, ...]:
+    """
+    The texts the ``semantic`` method needs vectors for (``T52b``).
+
+    The schema's query text first, then every non-empty block after the head,
+    in reading order. The caller embeds them (for ``media-service``, the
+    gateway's ``embedding`` capability, an
+    :class:`~doctools_m8.protocols.EmbeddingProvider`) and passes the vectors,
+    in the same order, to :func:`plan_extraction` as ``embeddings``.
+    """
+    options = options or ExtractionOptions()
+    check_extraction_schema(schema, limits or ExtractionLimits())
+    blocks = _blocks(document)
+    head = min(options.head_excerpts, len(blocks))
+    return (_query_text(schema), *(block.text for block in blocks[head:]))
 
 
 def plan_extraction(
@@ -560,14 +759,21 @@ def plan_extraction(
     profile_key: str,
     schema_name: str,
     limits: ExtractionLimits | None = None,
+    options: ExtractionOptions | None = None,
+    embeddings: Sequence[Sequence[float]] | None = None,
 ) -> ExtractionPlan:
     """
     Check ``schema`` (D-18) and build the request carrying ``document``'s excerpts.
 
-    Deterministic: the same document, schema, names and limits give the same
-    plan and the same ``input`` text, at most ``max_input_chars`` long.
+    ``options`` choose the relevance method, the head size and the overflow
+    rule (``T52b``; the defaults are ``T52a``'s). The ``semantic`` method
+    needs ``embeddings``: one vector per :func:`embedding_inputs` text.
+    Deterministic: the same document, schema, names, limits, options and
+    vectors give the same plan and the same ``input`` text, at most
+    ``max_input_chars`` long.
     """
     limits = limits or ExtractionLimits()
+    options = options or ExtractionOptions()
     check_extraction_schema(schema, limits)
     # ``false`` is the longer flag, so the empty envelope's length is the
     # most the envelope around the excerpts can take.
@@ -579,7 +785,8 @@ def plan_extraction(
             "input_budget", "max_input_chars cannot hold an empty request"
         )
     blocks = _blocks(document)
-    chosen = _select(blocks, _order(blocks, schema), room, limits)
+    order = _order(blocks, schema, options, embeddings)
+    chosen = _select(blocks, order, room, limits, options.overflow == "stop")
     excerpts = [chosen[index] for index in sorted(chosen)]
     truncated = len(excerpts) < len(blocks) or any(e.truncated for e in excerpts)
     text = "".join(

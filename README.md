@@ -108,6 +108,20 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   descriptions and string enum members (accent- and case-folded words, rarer
   words weighing more, ties in reading order). A block that does not fit
   whole is skipped, and the first one skipped is cut to the room left.
+  These are the defaults of `ExtractionOptions`, which the caller may change:
+  `relevance` is `rarity` (the score above), `bm25` (Okapi BM25, which also
+  weighs how often a term occurs and the block's length) or `semantic`
+  (cosine similarity over vectors the caller computes, see below);
+  `head_excerpts` sets how many first blocks are taken first (0 to 64,
+  default 3); `overflow` is `skip` (default) or `stop`, which ends the
+  selection at the first block that does not fit and cuts it. For
+  `semantic`, `embedding_inputs(document, schema, options=…)` returns the
+  texts to embed (the schema's query text, then the blocks after the head);
+  the caller embeds them, for instance through the gateway's `embedding`
+  capability, and passes the vectors in the same order as
+  `plan_extraction(…, options=…, embeddings=…)`. doctools makes no call.
+  Missing or malformed vectors raise `ExtractionError`
+  (`embeddings_missing`, `embeddings_invalid`).
   Document text is only ever a JSON string value there, never part of the
   instruction. `validate_extraction(result, schema, excerpts=…)` checks the
   gateway's output again, at every level: a missing required field, a wrong

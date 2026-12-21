@@ -25,6 +25,8 @@ from pydantic import ValidationError
 from doctools_m8 import __version__
 from doctools_m8.extraction import (
     EXTRACTOR,
+    HEAD_EXCERPTS,
+    HEAD_EXCERPTS_MAX,
     INPUT_VERSION,
     MAX_ARRAY_ITEMS_CEILING,
     MAX_OUTPUT_BYTES_CEILING,
@@ -34,8 +36,10 @@ from doctools_m8.extraction import (
     Excerpt,
     ExtractionError,
     ExtractionLimits,
+    ExtractionOptions,
     ExtractionPlan,
     check_extraction_schema,
+    embedding_inputs,
     plan_extraction,
     validate_extraction,
 )
@@ -960,3 +964,268 @@ def test_a_raised_cap_admits_a_longer_value() -> None:
         validate_extraction(long, schema)
     raised = ExtractionLimits(max_string_chars=MAX_STRING_CHARS_CEILING)
     assert validate_extraction(long, schema, limits=raised).result.fields["s"].value
+
+
+# --- the caller's choices (T52b) ------------------------------------------------------
+
+
+def _choose(
+    doc: ParsedDocument,
+    *,
+    embeddings: list[list[float]] | None = None,
+    limits: ExtractionLimits | None = None,
+    **options: Any,
+) -> ExtractionPlan:
+    return plan_extraction(
+        doc,
+        IBAN_SCHEMA,
+        profile_key="ok",
+        schema_name="p",
+        limits=limits or ExtractionLimits(),
+        options=ExtractionOptions(**options),
+        embeddings=embeddings,
+    )
+
+
+def _ids(plan: ExtractionPlan) -> list[str]:
+    return [e.block_id for e in plan.excerpts]
+
+
+def test_the_default_options_are_the_t52a_behaviour() -> None:
+    options = ExtractionOptions()
+    assert (options.relevance, options.head_excerpts, options.overflow) == (
+        "rarity",
+        HEAD_EXCERPTS,
+        "skip",
+    )
+    assert (HEAD_EXCERPTS, HEAD_EXCERPTS_MAX) == (3, 64)
+    pages = [[f"Page {n}. {FILLER}"] for n in range(1, 40)]
+    pages.append(["Payment: IBAN FR76 3000 6000 0112 3456 7890 189, in EUR."])
+    doc = _document(*pages)
+    limits = ExtractionLimits(max_input_chars=4000)
+    implicit = plan_extraction(
+        doc, IBAN_SCHEMA, profile_key="ok", schema_name="p", limits=limits
+    )
+    assert _choose(doc, limits=limits) == implicit
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"head_excerpts": -1},
+        {"head_excerpts": HEAD_EXCERPTS_MAX + 1},
+        {"relevance": "tfidf"},
+        {"overflow": "truncate"},
+        {"head_excerpts": "3"},
+        {"other": 1},
+    ],
+)
+def test_options_outside_their_bounds_are_refused(options: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ExtractionOptions(**options)  # type: ignore[arg-type]
+
+
+HEADED = _document(["cover", "address", "date", "the IBAN of the payee"])
+
+
+@pytest.mark.parametrize(
+    ("head", "first"),
+    [(0, "p1b3"), (1, "p1b0"), (3, "p1b0"), (HEAD_EXCERPTS_MAX, "p1b0")],
+)
+def test_the_head_size_is_the_callers_choice(head: int, first: str) -> None:
+    one = ExtractionLimits(max_excerpts=1)
+    assert _ids(_choose(HEADED, limits=one, head_excerpts=head)) == [first]
+    every = _choose(HEADED, head_excerpts=head)
+    assert _ids(every) == ["p1b0", "p1b1", "p1b2", "p1b3"]
+
+
+def test_overflow_skip_goes_on_and_stop_ends_the_selection() -> None:
+    doc = _document(["first", "big " + FILLER * 4, "third"])
+    alone = _document(["first", "third"])
+    room = ExtractionLimits(max_input_chars=len(_plan_input(alone, IBAN_SCHEMA)) + 150)
+    skip = _choose(doc, limits=room)
+    assert [(e.block_id, e.truncated) for e in skip.excerpts] == [
+        ("p1b0", False),
+        ("p1b1", True),
+        ("p1b2", False),
+    ]
+    stop = _choose(doc, limits=room, overflow="stop")
+    assert [(e.block_id, e.truncated) for e in stop.excerpts] == [
+        ("p1b0", False),
+        ("p1b1", True),
+    ]
+    assert stop.truncated and len(stop.input) <= room.max_input_chars
+
+
+def test_bm25_weighs_term_frequency_and_length_where_rarity_ties() -> None:
+    doc = _document(["iban " + FILLER, "iban iban iban"])
+    one = ExtractionLimits(max_excerpts=1)
+    rarity = _choose(doc, limits=one, head_excerpts=0)
+    bm25 = _choose(doc, limits=one, head_excerpts=0, relevance="bm25")
+    assert _ids(rarity) == ["p1b0"], "rarity ties: reading order"
+    assert _ids(bm25) == ["p1b1"], "BM25: more occurrences, shorter block"
+    assert _choose(_document([]), relevance="bm25").excerpts == ()
+
+
+def test_bm25_and_rarity_both_find_the_rare_term() -> None:
+    blocks = [f"currency {n} {FILLER}" for n in range(5)] + ["iban FR76"]
+    doc = _document(blocks)
+    one = ExtractionLimits(max_excerpts=1)
+    for relevance in ("rarity", "bm25"):
+        plan = _choose(doc, limits=one, head_excerpts=0, relevance=relevance)
+        assert _ids(plan) == ["p1b5"], relevance
+
+
+def test_embedding_inputs_are_the_query_then_the_blocks_after_the_head() -> None:
+    doc = _document(["h1", "h2"], ["", "third", "fourth"])
+    texts = embedding_inputs(
+        doc, IBAN_SCHEMA, options=ExtractionOptions(head_excerpts=1)
+    )
+    assert texts[1:] == ("h2", "third", "fourth")
+    assert "iban" in texts[0] and "The IBAN of the payee." in texts[0]
+    assert "EUR" in texts[0] and "currency" in texts[0]
+    assert embedding_inputs(doc, IBAN_SCHEMA)[1:] == ("fourth",)
+    with pytest.raises(ExtractionError) as caught:
+        embedding_inputs(doc, {"type": "object"})
+    assert caught.value.code == "schema_refused"
+
+
+def test_the_semantic_method_ranks_by_cosine_similarity() -> None:
+    doc = _document(["far away", "zero", "close", "closest"])
+    vectors = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [3, 0.1]]
+    assert (
+        len(
+            embedding_inputs(
+                doc, IBAN_SCHEMA, options=ExtractionOptions(head_excerpts=0)
+            )
+        )
+        == 5
+    )
+    one = ExtractionLimits(max_excerpts=1)
+    plan = _choose(
+        doc, limits=one, head_excerpts=0, relevance="semantic", embeddings=vectors
+    )
+    assert _ids(plan) == ["p1b3"]
+    two = ExtractionLimits(max_excerpts=2)
+    plan = _choose(
+        doc, limits=two, head_excerpts=0, relevance="semantic", embeddings=vectors
+    )
+    assert _ids(plan) == ["p1b2", "p1b3"], "then in reading order"
+    empty = _choose(_document([]), relevance="semantic", embeddings=[[1.0]])
+    assert empty.excerpts == ()
+
+
+def test_tiny_and_huge_vectors_neither_underflow_nor_overflow() -> None:
+    doc = _document(["huge across", "tiny aligned"])
+    vectors = [[0.0, 0.0, 1e-232], [1e300, 1e300, 0.0], [0.0, 0.0, 1e-300]]
+    one = ExtractionLimits(max_excerpts=1)
+    plan = _choose(
+        doc, limits=one, head_excerpts=0, relevance="semantic", embeddings=vectors
+    )
+    assert _ids(plan) == ["p1b1"]
+
+
+SEMANTIC_DOC = _document(["a", "b"])
+
+
+@pytest.mark.parametrize(
+    ("embeddings", "code"),
+    [
+        (None, "embeddings_missing"),
+        ([[1.0], [1.0]], "embeddings_invalid"),
+        ([[1.0], [1.0], [1.0], [1.0]], "embeddings_invalid"),
+        ([[1.0, 0.0], [1.0], [1.0]], "embeddings_invalid"),
+        ([[1.0], [], [1.0]], "embeddings_invalid"),
+        ([[1.0], ["x"], [1.0]], "embeddings_invalid"),
+        ([[1.0], [True], [1.0]], "embeddings_invalid"),
+        ([[1.0], [float("nan")], [1.0]], "embeddings_invalid"),
+        ([[1.0], [float("inf")], [1.0]], "embeddings_invalid"),
+        ([[1.0], "ab", [1.0]], "embeddings_invalid"),
+        ([[1.0], 7, [1.0]], "embeddings_invalid"),
+        ([[0.0], [1.0], [1.0]], "embeddings_invalid"),
+    ],
+    ids=[
+        "missing",
+        "too few",
+        "too many",
+        "mixed dimensions",
+        "empty vector",
+        "a string member",
+        "a bool member",
+        "nan",
+        "infinity",
+        "a string vector",
+        "not a sequence",
+        "a zero query",
+    ],
+)
+def test_bad_vectors_are_refused(embeddings: Any, code: str) -> None:
+    with pytest.raises(ExtractionError) as caught:
+        _choose(
+            SEMANTIC_DOC, head_excerpts=0, relevance="semantic", embeddings=embeddings
+        )
+    assert caught.value.code == code
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    pages=st.lists(st.lists(_blocks, max_size=6), min_size=1, max_size=8),
+    budget=st.integers(min_value=400, max_value=3000),
+    cap=st.integers(1, 30),
+    relevance=st.sampled_from(["rarity", "bm25", "semantic"]),
+    head=st.integers(0, 6),
+    overflow=st.sampled_from(["skip", "stop"]),
+    data=st.data(),
+)
+def test_every_choice_keeps_the_selection_bounded_ordered_and_deterministic(
+    pages: list[list[str]],
+    budget: int,
+    cap: int,
+    relevance: str,
+    head: int,
+    overflow: str,
+    data: st.DataObject,
+) -> None:
+    doc = _document(*pages)
+    options = ExtractionOptions(
+        relevance=relevance,  # type: ignore[arg-type]
+        head_excerpts=head,
+        overflow=overflow,  # type: ignore[arg-type]
+    )
+    embeddings = None
+    if relevance == "semantic":
+        count = len(embedding_inputs(doc, IBAN_SCHEMA, options=options))
+        unit = st.floats(-1, 1, allow_nan=False, allow_infinity=False)
+        vector = st.lists(unit, min_size=3, max_size=3)
+        nonzero = vector.filter(lambda v: any(v))
+        embeddings = [data.draw(nonzero)] + [
+            data.draw(vector) for _ in range(count - 1)
+        ]
+    limits = ExtractionLimits(max_input_chars=budget, max_excerpts=cap)
+
+    def plan() -> ExtractionPlan:
+        return plan_extraction(
+            doc,
+            IBAN_SCHEMA,
+            profile_key="ok",
+            schema_name="p",
+            limits=limits,
+            options=options,
+            embeddings=embeddings,
+        )
+
+    first, again = plan(), plan()
+    assert first == again and first.input == again.input
+    assert len(first.input) <= budget and len(first.excerpts) <= cap
+    order = [b.block_id for p in doc.pages for b in p.blocks if b.text.strip()]
+    positions = [order.index(e.block_id) for e in first.excerpts]
+    assert positions == sorted(set(positions))
+    assert sum(e.truncated for e in first.excerpts) <= 1
+    for excerpt in first.excerpts:
+        block = next(
+            b for p in doc.pages for b in p.blocks if b.block_id == excerpt.block_id
+        )
+        assert block.text.startswith(excerpt.text)
+        # An excerpt not marked truncated is the whole block. (A cut may still
+        # hold the whole text: JCS ``true`` is one byte shorter than ``false``.)
+        assert excerpt.truncated or excerpt.text == block.text
