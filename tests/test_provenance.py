@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -556,6 +557,41 @@ def test_a_signed_payload_outside_the_status_model_is_refused() -> None:
 def test_malformed_status_bytes_are_refused(data: bytes) -> None:
     with pytest.raises(ProvenanceError) as caught:
         verify_attestation(data, public_keys=SANDBOX_KEYS, expected_parent=PARENT)
+    assert caught.value.reason == "malformed"
+
+
+def test_a_forged_duplicate_key_is_refused_through_the_bytes_form() -> None:
+    """
+    T42b: a genuine status file with a forged ``kid`` placed before the real
+    one. ``json.loads`` keeps the last value, so the decoded mapping still
+    verifies; the bytes form, which callers must use for untrusted files,
+    refuses it before any signature is checked.
+    """
+    genuine = draft().build().as_bytes()[0]
+    assert genuine.startswith(b'{"kid":')
+    forged = b'{"kid":"forged",' + genuine[1:]
+    decoded = json.loads(forged)
+    assert (
+        verify_attestation(
+            decoded, public_keys=SANDBOX_KEYS, expected_parent=PARENT
+        ).kid
+        == SANDBOX.kid
+    )
+    with pytest.raises(ProvenanceError) as caught:
+        verify_attestation(forged, public_keys=SANDBOX_KEYS, expected_parent=PARENT)
+    assert caught.value.reason == "malformed"
+    built = draft().build()
+    attestations = list(built.as_bytes())
+    attestations[0] = b'{"kid":"forged",' + attestations[0][1:]
+    with pytest.raises(ProvenanceError) as caught:
+        verify_document_chain(
+            attestations,
+            built.receipts,
+            expected=built.expected,
+            parse_result=built.result,
+            sandbox_keys=SANDBOX_KEYS,
+            gateway_receipt_keys=GATEWAY_KEYS,
+        )
     assert caught.value.reason == "malformed"
 
 

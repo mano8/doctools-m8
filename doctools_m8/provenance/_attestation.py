@@ -118,7 +118,14 @@ class _Passthrough(BaseModel):
 
 
 def _signed_object(record: Mapping[str, object] | bytes) -> Mapping[str, object]:
-    """The structured signed object, parsed strictly from bytes if need be."""
+    """
+    The structured signed object, parsed strictly from bytes if need be.
+
+    Only bytes pass the size cap and ``parse_strict`` (duplicate keys,
+    floats and non-finite constants refused): a mapping the caller decoded
+    itself has already lost a duplicate key, so it is accepted only for a
+    record the caller has verified before (``T42b``).
+    """
     from ai_sdk_m8.signed import (
         MAX_ENCODED_BYTES,
         Domain,
@@ -180,6 +187,7 @@ def verify_record(
 
     The chain verifier uses it so that a killed or failed record is still
     checked, then ignored; :func:`verify_attestation` is the entry point.
+    ``record`` is the status file's bytes for an untrusted file, as there.
     """
     status = _verified_record(record, public_keys)
     if status.parent != expected_parent:
@@ -196,8 +204,13 @@ def verify_attestation(
     """
     Verify a sandbox attestation for use (C-03, domain ``m8.doctools.sandbox-attestation.v1``).
 
-    ``record`` is the status file's bytes or its decoded structured form;
-    ``public_keys`` maps ``kid`` to a raw Ed25519 public key. The record must
+    ``record`` is the status file's **bytes**, read as published: only
+    bytes pass the size cap and the strict parse (a duplicate key, a float
+    or a non-finite constant is refused ``malformed``). The decoded
+    structured form is for a record the caller already verified; an
+    untrusted file decoded by ``json.loads`` keeps the last of two equal
+    keys and could pass. ``public_keys`` maps ``kid`` to a raw Ed25519
+    public key. The record must
     name ``expected_parent`` and end ``done``. Times are never compared:
     ``produced_at`` is broker-declared and ``claimed_at``/``completed_at`` are
     audit metadata. Raises :class:`ProvenanceError`.

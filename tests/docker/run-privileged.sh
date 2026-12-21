@@ -78,6 +78,7 @@ mkdir "$keys"
 
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$keys:/keys" \
   "$IMAGE" python -m doctools_m8.sandbox keygen /keys/seed >/dev/null
+chmod 0400 "$keys/seed"  # the deployment form (media D-25); keygen writes 0600
 docker volume create "$volume" >/dev/null
 brokers='[{"name":"alpha","uid":4242,"gid":4242,"parent_types":["run"],"volume_bytes":1125899906842624,"volume_inodes":1099511627776}]'
 
@@ -129,6 +130,41 @@ if ! grep -q "RLIMIT_CORE's hard limit is 0" <<<"$refused"; then
   exit 1
 fi
 echo "start-up smoke: a zero hard RLIMIT_CORE refused"
+
+# T42b: the seed is read through ai-sdk-m8's load_seed_file (>= 0.3.2). A
+# seed that is group- or other-accessible, or a symbolic link, stops the
+# supervisor before it serves, with a refused line naming the rule.
+refuse_seed() {  # <description> <expected message> <docker run args...>
+  local what="$1" expected="$2"
+  shift 2
+  local out
+  out="$(docker run --rm "${D25[@]}" \
+    --tmpfs /dev/mqueue:rw,nosuid,nodev,noexec,mode=755 \
+    -v "$volume:/work/alpha" \
+    -e SANDBOX_BROKERS="$brokers" \
+    -e SANDBOX_BUILD_MANIFEST_FILE=/src/pyproject.toml \
+    -e SANDBOX_VOLUME_RESERVE_BYTES=0 -e SANDBOX_VOLUME_RESERVE_INODES=0 \
+    "$@" "$IMAGE" python -m doctools_m8.sandbox 2>&1 || true)"
+  if ! grep -q '"event": "refused"' <<<"$out" || ! grep -q "$expected" <<<"$out" \
+    || grep -q '"event": "started"' <<<"$out"; then
+    echo "$out"
+    echo "a $what seed was not refused" >&2
+    exit 1
+  fi
+  echo "start-up smoke: a $what seed refused"
+}
+for mode in 0644 0640; do
+  cp "$keys/seed" "$keys/seed-$mode"
+  chmod "$mode" "$keys/seed-$mode"
+  refuse_seed "$mode" "no group or other permission bit" \
+    -v "$keys/seed-$mode:/run/secrets/sandbox_attestation_key:ro"
+done
+mkdir "$keys/linked"
+cp "$keys/seed" "$keys/linked/seed"
+ln -s seed "$keys/linked/key"
+refuse_seed "symbolic-linked" "must not be a symbolic link" \
+  -v "$keys/linked:/keys:ro" \
+  -e WORKER_SANDBOX_ATTESTATION_KEY_FILE=/keys/key
 
 echo "== deployment scenarios"
 # Several supervisors as PID 1 of their own containers on one volume:
