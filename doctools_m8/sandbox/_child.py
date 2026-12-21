@@ -17,19 +17,23 @@ Kinds:
 
 * ``inspect`` — the format detection and, for a PDF, :func:`pdf.inspect`;
 * ``parse`` — the parser selected by the extension. Its OCR plan is
-  :meth:`OcrPlanner.plan`'s (``T50``): every PDF page without a text layer,
-  listed as ``result.json``'s ``ocr_pages``.
+  :meth:`OcrPlanner.plan`'s (``T50``, amendment A3): every page of a PDF,
+  text layer or not, listed as ``result.json``'s ``ocr_pages``. Without
+  ``params.ocr_enabled`` nothing changes: ``ocr_pages`` still names the PDF
+  pages without a text layer (:meth:`OcrPlanner.textless`), as a report.
   It writes exactly one envelope (amendment A2 as revised): the partial
   ``document.partial.v1.json.gz`` (``partial``, no
   ``normalization_revision``) when ``params.ocr_enabled`` is true and the
-  plan is not empty, otherwise the final no-OCR ``document.v1.json.gz``;
+  plan is not empty (every PDF of at least one page), otherwise the final
+  no-OCR ``document.v1.json.gz``;
 * ``merge`` (A2 as revised) — the partial envelope, read with every reader
   check and bound to the manifest's run attempt, and ``in.ocr.json``, which
   must be exactly ``JCS(OcrResult)`` and hold only planned pages. The final
   envelope carries the partial's identity and ``producer``;
-  :meth:`OcrPlanner.merge` fills each returned page from its OCR text; a
-  planned page the gateway did not return keeps no text, is listed as
-  ``missing_pages`` and leaves the envelope ``partial``. ``ocr_execution`` is
+  :meth:`OcrPlanner.merge` replaces each returned page's text-layer blocks
+  with its OCR text; a planned page the gateway did not return keeps its
+  text-layer blocks, is listed as ``missing_pages`` and leaves the envelope
+  ``partial``. ``ocr_execution`` is
   ``params.ocr_execution`` and ``normalization_revision`` uses
   ``ocr_config = ocr_options_hash``. The gateway receipt never reaches the
   sandbox: ``T42a`` links it to the attested inputs and ``params``.
@@ -297,7 +301,9 @@ def _parse(spec: Spec) -> dict[str, object]:
         "producer": _producer(parser),
         "produced_at": spec.produced_at,
     }
-    ocr_pages = list(OcrPlanner().plan(document).pages)
+    planner = OcrPlanner()
+    plan = planner.plan(document) if params.ocr_enabled else planner.textless(document)
+    ocr_pages = list(plan.pages)
     if params.ocr_enabled and ocr_pages:
         partial = _header(**common, normalization_revision=None, partial=True)
         _write_document(PARTIAL_FILENAME, document, partial)

@@ -15,6 +15,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in-place fill of the returned pages with `source="ocr"` blocks. An OCR
   page outside the plan raises `OcrMergeError` (`ocr_mismatch`), and
   `OcrPlan.missing` lists the planned pages that were not returned.
+- OCR of every page (`T50a`, amendment A3): with OCR enabled, the plan is
+  every page of a PDF, text layer or not, so text, tables and pictures all
+  come from the same Markdown conversion. The merge replaces a returned
+  page's text-layer blocks with its OCR blocks instead of keeping both; a
+  planned page that was not returned keeps its text layer (`ocr = false`)
+  and leaves the envelope `partial`. `parse` therefore writes the partial
+  envelope for every PDF of at least one page when OCR is enabled. Without
+  OCR nothing changes: `result.json`'s `ocr_pages` still names the pages
+  without a text layer (`OcrPlanner.textless`).
+- `doctools_m8.render_markdown(document)` (`T50a`, in the new core module
+  `doctools_m8.markdown`): a deterministic Markdown rendition with a
+  `<!-- page N -->` line per page; HTML in block text is escaped, never
+  passed through. The package exposes it lazily, so `import doctools_m8`
+  still imports nothing else.
 - `doctools_m8.chunking` (core, `T51`): `StructuralChunker`, a heading-aware
   `Chunker`. Sections start at `heading` blocks, structural kinds get their own
   chunks, and chunks have a target size with overlap (`ChunkingOptions`:

@@ -10,23 +10,32 @@ job, so the broker never edits envelope content. The network call between
 the two is the worker's, whole-document, with ``OcrOptions.pages`` set to
 :attr:`OcrPlan.option_pages`.
 
-**The plan** (amendment A2 as revised) is every page of a PDF that carries
-no text block and was not filled by OCR — "no text layer". Nothing else is
-planned: a low-density or faint page keeps its text layer (a blank-page or
-density filter could take a faint scan for a blank page and silently lose
-its text), and selecting more pages needs a C-19 amendment, because the
-merge and the provenance verifier derive the plan from the partial envelope
-alone. A text format is never planned.
+**The plan** (amendment A3, ratified 2026-12-12) is every page of a PDF that
+was not filled by OCR. OCR is a change of format (PDF to Markdown): with
+OCR, every element of the file goes through it, the text layer included, so
+text, tables and pictures all come from the same conversion. The sandbox
+plans only when the run has ``params.ocr_enabled``; without it nothing is
+sent, and the run reports :meth:`OcrPlanner.textless` (the pages without a
+text layer) as before. A text format is never planned. The merge and the provenance
+verifier derive the plan from the partial envelope alone, which is every
+page.
 
 **The merge** is a pure, deterministic function of the partial document and
-the OCR result: each returned page is filled, in place, with blocks cut from
-its Markdown by the parser's own splitter and marked ``source="ocr"``, so
-page order and every other page are kept byte for byte. An OCR page outside
-the plan means the OCR ran with other options than the plan's and is
-refused (``ocr_mismatch``). A planned page the gateway did not return is the
-per-page failure: it keeps no text and stays in :meth:`OcrPlanner.plan` of
-the merged document (:meth:`OcrPlan.missing`), and the envelope that carries
-it is ``partial``.
+the OCR result: each returned page's text-layer blocks are **replaced** by
+blocks cut from its Markdown by the parser's own splitter and marked
+``source="ocr"`` (``ocr = true``), so a page is never held twice, and page
+order and every other page are kept byte for byte. An OCR page outside the
+plan means the OCR ran with other options than the plan's and is refused
+(``ocr_mismatch``). A planned page the gateway did not return is the
+per-page failure: it keeps its text-layer blocks (``ocr = false``), stays in
+:meth:`OcrPlanner.plan` of the merged document (:meth:`OcrPlan.missing`),
+and the envelope that carries it is ``partial``. In a merged envelope, a
+page with ``ocr = false`` is therefore a page whose OCR failed, and it may
+carry text.
+
+**One call.** The merge takes one OCR result, and one gateway call covers at
+most ``AI_MAX_OCR_PAGES`` (100 by default), so the deploying service refuses
+OCR for a longer PDF before any call (the media plan's ``T60``).
 
 The OCR result is any object shaped like ``ai_sdk_m8.schemas.ocr.OcrResult``
 (zero-based ``pages[].index``, ``pages[].markdown``), so the core needs no
@@ -117,7 +126,20 @@ class OcrPlanner:
     """``plan`` in the sandbox ``parse`` job, ``merge`` in its ``merge`` job."""
 
     def plan(self, document: ParsedDocument) -> OcrPlan:
-        """Every page with no text block and no OCR text, for a PDF only."""
+        """Every page not filled by OCR, text layer or not, for a PDF only (A3)."""
+        if document.media_type not in OCR_MEDIA_TYPES:
+            return OcrPlan()
+        return OcrPlan(
+            pages=tuple(page.page_number for page in document.pages if not page.ocr)
+        )
+
+    def textless(self, document: ParsedDocument) -> OcrPlan:
+        """
+        The PDF pages with no text block and no OCR text: amendment A2's plan.
+
+        A run without OCR reports them as ``result.json``'s ``ocr_pages``
+        (A3: without ``ocr_enabled`` nothing changes); they are never sent.
+        """
         if document.media_type not in OCR_MEDIA_TYPES:
             return OcrPlan()
         return OcrPlan(
@@ -130,10 +152,10 @@ class OcrPlanner:
 
     def merge(self, partial: ParsedDocument, ocr: OcrResultLike) -> ParsedDocument:
         """
-        ``partial`` with each returned page filled from its OCR text.
+        ``partial`` with each returned page's blocks replaced by its OCR text.
 
         Raises :class:`OcrMergeError` when an OCR page is not planned (a page
-        with text, already OCR'd, beyond the document, or repeated).
+        already OCR'd, beyond the document, or repeated).
         """
         planned = set(self.plan(partial).pages)
         numbers = [page.index + 1 for page in ocr.pages]
