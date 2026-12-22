@@ -37,9 +37,10 @@ first one skipped is cut to the room left at the end.
 
 **The caller's choices (``T52b``).** :class:`ExtractionOptions` changes
 each of these, its defaults being the behaviour above: the relevance method
-(``rarity``, Okapi ``bm25``, or ``semantic``: cosine similarity over vectors
-the caller computes for :func:`embedding_inputs`, since this module makes no
-call), the number of first blocks taken first (0 to
+(``rarity``, Okapi ``bm25`` with its two parameters, or ``semantic``: cosine
+similarity over vectors the caller computes for :func:`embedding_inputs`,
+since this module makes no call), the caller's own ``query`` in place of the
+schema's texts, the number of first blocks taken first (0 to
 :data:`HEAD_EXCERPTS_MAX`), and whether a block that does not fit is
 skipped or ends the selection. The excerpts are then
 sent in reading order, each with its page number. The request's ``input`` is
@@ -82,6 +83,7 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    field_validator,
 )
 
 from doctools_m8 import __version__
@@ -101,6 +103,7 @@ from doctools_m8.models import (
 __all__ = [
     "BM25_B",
     "BM25_K1",
+    "BM25_K1_MAX",
     "EXTRACTOR",
     "HEAD_EXCERPTS",
     "HEAD_EXCERPTS_MAX",
@@ -109,6 +112,7 @@ __all__ = [
     "MAX_OUTPUT_BYTES_CEILING",
     "MAX_SCHEMA_DEPTH",
     "MAX_STRING_CHARS_CEILING",
+    "QUERY_MAX_CHARS",
     "TASK",
     "Excerpt",
     "ExtractionError",
@@ -144,17 +148,23 @@ A property is one level, an array's ``items`` another. It stays below the
 gateway's ``AI_MAX_SCHEMA_DEPTH`` default (8).
 """
 
-HEAD_EXCERPTS: Final = 3
+HEAD_EXCERPTS: Final = 1
 """The default number of the document's first blocks a selection starts with."""
 
 HEAD_EXCERPTS_MAX: Final = 64
 """The most first blocks a caller may ask to send first (``T52b``)."""
 
 BM25_K1: Final = 1.2
-"""Okapi BM25's term-frequency saturation, the usual value."""
+"""Okapi BM25's default term-frequency saturation, the usual value."""
+
+BM25_K1_MAX: Final = 3.0
+"""The largest ``ExtractionOptions.bm25_k1`` a caller may set."""
 
 BM25_B: Final = 0.75
-"""Okapi BM25's length normalisation, the usual value."""
+"""Okapi BM25's default length normalisation, the usual value."""
+
+QUERY_MAX_CHARS: Final = 4096
+"""The longest ``ExtractionOptions.query`` a caller may set."""
 
 MAX_STRING_CHARS_CEILING: Final = 16_384
 """The largest ``ExtractionLimits.max_string_chars`` a caller may set."""
@@ -236,22 +246,32 @@ class ExtractionOptions(_Model):
     """
     How the excerpts are chosen (``T52b``): the caller's choice.
 
-    Each default is the ``T52a`` behaviour, so default options give the same
-    plans.
+    Default options give the same plans as passing none.
     """
 
     relevance: Literal["rarity", "bm25", "semantic"] = "rarity"
     """
-    How blocks after the head are ranked against the schema's query terms:
+    How blocks after the head are ranked against the query:
 
     * ``rarity`` — the sum of ``blocks / blocks containing the term`` over the
       query terms a block contains (exact fractions; the default);
-    * ``bm25`` — Okapi BM25 (:data:`BM25_K1`, :data:`BM25_B`), which also
+    * ``bm25`` — Okapi BM25 (:attr:`bm25_k1`, :attr:`bm25_b`), which also
       weighs how often a term occurs and the block's length;
     * ``semantic`` — the cosine similarity between the query's vector and
       each block's, from vectors the caller computed for
       :func:`embedding_inputs` (doctools makes no call).
     """
+    query: Annotated[str, Field(min_length=1, max_length=QUERY_MAX_CHARS)] | None = None
+    """
+    The caller's own question, which every method ranks the blocks against
+    in place of the schema's property names, descriptions and string enum
+    members (the default, ``None``). It says what to look for; the schema
+    still says what to return.
+    """
+    bm25_k1: Annotated[float, Field(ge=0, le=BM25_K1_MAX)] = BM25_K1
+    """``bm25``'s term-frequency saturation: 0 counts a term once."""
+    bm25_b: Annotated[float, Field(ge=0, le=1)] = BM25_B
+    """``bm25``'s length normalisation: 0 ignores the block's length."""
     head_excerpts: Annotated[int, Field(ge=0, le=HEAD_EXCERPTS_MAX)] = HEAD_EXCERPTS
     """How many of the document's first blocks are taken first, unranked."""
     overflow: Literal["skip", "stop"] = "skip"
@@ -260,6 +280,14 @@ class ExtractionOptions(_Model):
     the first one skipped into the room left at the end (the default), or
     ``stop`` there and cut that block into the room left.
     """
+
+    @field_validator("query")
+    @classmethod
+    def _query_is_text(cls, value: str | None) -> str | None:
+        # A lone surrogate never gets here: pydantic refuses it as a string.
+        if value is not None and not value.strip():
+            raise ValueError("a query holds more than white space")
+        return value
 
 
 class Excerpt(_Model):
@@ -507,11 +535,16 @@ def _query_texts(node: Mapping[str, object]) -> Iterator[str]:
         yield from _query_texts(items)
 
 
-def _query(schema: Mapping[str, object]) -> frozenset[str]:
-    terms: set[str] = set()
-    for text in _query_texts(schema):
-        terms |= _terms(text)
-    return frozenset(terms)
+def _query_text(schema: Mapping[str, object], options: ExtractionOptions) -> str:
+    """The query: the caller's, or the schema's query texts, one per line."""
+    if options.query is not None:
+        return options.query
+    return "\n".join(_query_texts(schema))
+
+
+def _query(schema: Mapping[str, object], options: ExtractionOptions) -> frozenset[str]:
+    """The query's terms."""
+    return frozenset(_terms(_query_text(schema, options)))
 
 
 def _scores(texts: Sequence[str], query: frozenset[str]) -> list[Fraction]:
@@ -539,23 +572,29 @@ def _idf(counts: Sequence[Counter[str]]) -> dict[str, float]:
 
 
 def _bm25_score(
-    count: Counter[str], length: int, average: float, idf: dict[str, float]
+    count: Counter[str],
+    length: float,
+    idf: dict[str, float],
+    options: ExtractionOptions,
 ) -> float:
-    norm = BM25_K1 * (1 - BM25_B + BM25_B * length / average)
+    """One text's score; ``length`` is its length over the average length."""
+    k1, b = options.bm25_k1, options.bm25_b
+    norm = k1 * (1 - b + b * length)
     return sum(
-        idf[term] * tf * (BM25_K1 + 1) / (tf + norm)
-        for term, tf in sorted(count.items())
+        idf[term] * tf * (k1 + 1) / (tf + norm) for term, tf in sorted(count.items())
     )
 
 
-def _bm25(texts: Sequence[str], query: frozenset[str]) -> list[float]:
+def _bm25(
+    texts: Sequence[str], query: frozenset[str], options: ExtractionOptions
+) -> list[float]:
     """Each text's Okapi BM25 score over the query terms, the texts as the corpus."""
     documents = [_tokens(text) for text in texts]
     average = sum(len(words) for words in documents) / len(documents) or 1.0
     counts = [Counter(word for word in words if word in query) for words in documents]
     idf = _idf(counts)
     return [
-        _bm25_score(count, len(words), average, idf)
+        _bm25_score(count, len(words) / average, idf, options)
         for words, count in zip(documents, counts, strict=True)
     ]
 
@@ -605,11 +644,6 @@ def _cosines(embeddings: Sequence[Sequence[float]] | None, count: int) -> list[f
         math.fsum(q * v for q, v in zip(query, unit, strict=True)) if unit else 0.0
         for unit in rest
     ]
-
-
-def _query_text(schema: Mapping[str, object]) -> str:
-    """The query the ``semantic`` method embeds: the schema's query texts."""
-    return "\n".join(_query_texts(schema))
 
 
 # --- planning ---------------------------------------------------------------------
@@ -677,9 +711,9 @@ def _relevance(
 ) -> Sequence[Fraction | float]:
     """One score per text; the head's are unused (``semantic`` leaves them 0)."""
     if options.relevance == "rarity":
-        return _scores(texts, _query(schema))
+        return _scores(texts, _query(schema, options))
     if options.relevance == "bm25":
-        return _bm25(texts, _query(schema)) if texts else []
+        return _bm25(texts, _query(schema, options), options) if texts else []
     return [0.0] * head + _cosines(embeddings, len(texts) - head)
 
 
@@ -739,8 +773,8 @@ def embedding_inputs(
     """
     The texts the ``semantic`` method needs vectors for (``T52b``).
 
-    The schema's query text first, then every non-empty block after the head,
-    in reading order. The caller embeds them (for ``media-service``, the
+    The query (``options.query``, or the schema's query texts, one per line)
+    first, then every non-empty block after the head, in reading order. The caller embeds them (for ``media-service``, the
     gateway's ``embedding`` capability, an
     :class:`~doctools_m8.protocols.EmbeddingProvider`) and passes the vectors,
     in the same order, to :func:`plan_extraction` as ``embeddings``.
@@ -749,7 +783,7 @@ def embedding_inputs(
     check_extraction_schema(schema, limits or ExtractionLimits())
     blocks = _blocks(document)
     head = min(options.head_excerpts, len(blocks))
-    return (_query_text(schema), *(block.text for block in blocks[head:]))
+    return (_query_text(schema, options), *(block.text for block in blocks[head:]))
 
 
 def plan_extraction(
@@ -765,8 +799,8 @@ def plan_extraction(
     """
     Check ``schema`` (D-18) and build the request carrying ``document``'s excerpts.
 
-    ``options`` choose the relevance method, the head size and the overflow
-    rule (``T52b``; the defaults are ``T52a``'s). The ``semantic`` method
+    ``options`` choose the relevance method and its parameters, the query, the
+    head size and the overflow rule (``T52b``). The ``semantic`` method
     needs ``embeddings``: one vector per :func:`embedding_inputs` text.
     Deterministic: the same document, schema, names, limits, options and
     vectors give the same plan and the same ``input`` text, at most

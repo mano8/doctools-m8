@@ -103,20 +103,23 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   `StructuredOutputRequest`. Its `input` is a JCS JSON object: the fixed
   `TASK` text and the selected blocks as `document.excerpts`, in reading
   order with their page numbers, up to `ExtractionLimits.max_input_chars`
-  and `max_excerpts`. The selection is by relevance: the document's first 3
-  blocks, then the blocks that best match the schema's property names,
+  and `max_excerpts`. The selection is by relevance: the document's first
+  block, then the blocks that best match the schema's property names,
   descriptions and string enum members (accent- and case-folded words, rarer
   words weighing more, ties in reading order). A block that does not fit
   whole is skipped, and the first one skipped is cut to the room left.
   These are the defaults of `ExtractionOptions`, which the caller may change:
   `relevance` is `rarity` (the score above), `bm25` (Okapi BM25, which also
-  weighs how often a term occurs and the block's length) or `semantic`
-  (cosine similarity over vectors the caller computes, see below);
-  `head_excerpts` sets how many first blocks are taken first (0 to 64,
-  default 3); `overflow` is `skip` (default) or `stop`, which ends the
+  weighs how often a term occurs and the block's length; `bm25_k1`, 0 to 3,
+  default 1.2, and `bm25_b`, 0 to 1, default 0.75, are its parameters) or
+  `semantic` (cosine similarity over vectors the caller computes, see
+  below); `query` is the caller's own question, up to 4 096 characters,
+  which every method ranks the blocks against in place of the schema's
+  texts (the schema still defines what is returned); `head_excerpts` sets
+  how many first blocks are taken first (0 to 64, default 1); `overflow` is `skip` (default) or `stop`, which ends the
   selection at the first block that does not fit and cuts it. For
   `semantic`, `embedding_inputs(document, schema, options=…)` returns the
-  texts to embed (the schema's query text, then the blocks after the head);
+  texts to embed (the query, then the blocks after the head);
   the caller embeds them, for instance through the gateway's `embedding`
   capability, and passes the vectors in the same order as
   `plan_extraction(…, options=…, embeddings=…)`. doctools makes no call.

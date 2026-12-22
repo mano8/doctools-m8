@@ -24,6 +24,9 @@ from pydantic import ValidationError
 
 from doctools_m8 import __version__
 from doctools_m8.extraction import (
+    BM25_B,
+    BM25_K1,
+    BM25_K1_MAX,
     EXTRACTOR,
     HEAD_EXCERPTS,
     HEAD_EXCERPTS_MAX,
@@ -32,6 +35,7 @@ from doctools_m8.extraction import (
     MAX_OUTPUT_BYTES_CEILING,
     MAX_SCHEMA_DEPTH,
     MAX_STRING_CHARS_CEILING,
+    QUERY_MAX_CHARS,
     TASK,
     Excerpt,
     ExtractionError,
@@ -193,9 +197,10 @@ def test_the_first_block_that_does_not_fit_is_cut_to_the_room_left() -> None:
     plan = _plan(DOC, max_input_chars=budget)
     assert len(plan.input) <= budget
     assert plan.truncated is True
-    last = plan.excerpts[-1]
-    assert last.truncated is True and last.block_id == "p3b0"
-    assert "Tags: urgent, paper".startswith(last.text)
+    cut = [e for e in plan.excerpts if e.truncated]
+    assert [e.block_id for e in cut] == ["p2b1"], "the lowest-ranked block"
+    assert INJECTION.startswith(cut[0].text)
+    assert len(plan.excerpts) == 4
     assert json.loads(plan.input)["document"]["truncated"] is True
 
 
@@ -991,14 +996,18 @@ def _ids(plan: ExtractionPlan) -> list[str]:
     return [e.block_id for e in plan.excerpts]
 
 
-def test_the_default_options_are_the_t52a_behaviour() -> None:
+def test_the_default_options_are_no_options() -> None:
     options = ExtractionOptions()
-    assert (options.relevance, options.head_excerpts, options.overflow) == (
-        "rarity",
-        HEAD_EXCERPTS,
-        "skip",
-    )
-    assert (HEAD_EXCERPTS, HEAD_EXCERPTS_MAX) == (3, 64)
+    assert options.model_dump() == {
+        "relevance": "rarity",
+        "query": None,
+        "bm25_k1": BM25_K1,
+        "bm25_b": BM25_B,
+        "head_excerpts": HEAD_EXCERPTS,
+        "overflow": "skip",
+    }
+    assert (HEAD_EXCERPTS, HEAD_EXCERPTS_MAX) == (1, 64)
+    assert (BM25_K1, BM25_K1_MAX, BM25_B, QUERY_MAX_CHARS) == (1.2, 3.0, 0.75, 4096)
     pages = [[f"Page {n}. {FILLER}"] for n in range(1, 40)]
     pages.append(["Payment: IBAN FR76 3000 6000 0112 3456 7890 189, in EUR."])
     doc = _document(*pages)
@@ -1018,6 +1027,20 @@ def test_the_default_options_are_the_t52a_behaviour() -> None:
         {"overflow": "truncate"},
         {"head_excerpts": "3"},
         {"other": 1},
+        {"query": ""},
+        {"query": " \n\t"},
+        {"query": "q" * (QUERY_MAX_CHARS + 1)},
+        {"query": "\ud800"},
+        {"query": 7},
+        {"bm25_k1": -0.1},
+        {"bm25_k1": BM25_K1_MAX + 0.1},
+        {"bm25_k1": float("nan")},
+        {"bm25_k1": float("inf")},
+        {"bm25_k1": True},
+        {"bm25_k1": "1.2"},
+        {"bm25_b": -0.1},
+        {"bm25_b": 1.1},
+        {"bm25_b": float("nan")},
     ],
 )
 def test_options_outside_their_bounds_are_refused(options: dict[str, object]) -> None:
@@ -1076,6 +1099,49 @@ def test_bm25_and_rarity_both_find_the_rare_term() -> None:
         assert _ids(plan) == ["p1b5"], relevance
 
 
+def test_the_bm25_parameters_are_the_callers_choice() -> None:
+    one = ExtractionLimits(max_excerpts=1)
+    longer = _document(["iban " + FILLER, "iban"])
+    bm25 = _choose(longer, limits=one, head_excerpts=0, relevance="bm25")
+    assert _ids(bm25) == ["p1b1"], "the shorter block"
+    flat = _choose(longer, limits=one, head_excerpts=0, relevance="bm25", bm25_b=0)
+    assert _ids(flat) == ["p1b0"], "b = 0 ignores the length: reading order"
+    repeated = _document(["iban", "iban iban iban"])
+    bm25 = _choose(repeated, limits=one, head_excerpts=0, relevance="bm25")
+    assert _ids(bm25) == ["p1b1"], "more occurrences"
+    once = _choose(repeated, limits=one, head_excerpts=0, relevance="bm25", bm25_k1=0)
+    assert _ids(once) == ["p1b0"], "k1 = 0 counts a term once: reading order"
+    edges = {"bm25_k1": BM25_K1_MAX, "bm25_b": 1}
+    assert _choose(repeated, limits=one, relevance="bm25", **edges).excerpts
+
+
+def test_the_callers_query_replaces_the_schemas_texts() -> None:
+    doc = _document(["iban FR76", "delivery on monday"])
+    one = ExtractionLimits(max_excerpts=1)
+    query = "Delivery date?"
+    for relevance in ("rarity", "bm25"):
+        schema = _choose(doc, limits=one, head_excerpts=0, relevance=relevance)
+        assert _ids(schema) == ["p1b0"], relevance
+        asked = _choose(
+            doc, limits=one, head_excerpts=0, relevance=relevance, query=query
+        )
+        assert _ids(asked) == ["p1b1"], relevance
+        assert asked.json_schema == IBAN_SCHEMA, "the schema still says what to return"
+    options = ExtractionOptions(query=query, head_excerpts=0)
+    texts = embedding_inputs(doc, IBAN_SCHEMA, options=options)
+    assert texts == (query, "iban FR76", "delivery on monday")
+    vectors = [[0.0, 1.0], [1.0, 0.0], [0.1, 1.0]]
+    semantic = _choose(
+        doc,
+        limits=one,
+        head_excerpts=0,
+        relevance="semantic",
+        query=query,
+        embeddings=vectors,
+    )
+    assert _ids(semantic) == ["p1b1"]
+
+
 def test_embedding_inputs_are_the_query_then_the_blocks_after_the_head() -> None:
     doc = _document(["h1", "h2"], ["", "third", "fourth"])
     texts = embedding_inputs(
@@ -1084,7 +1150,7 @@ def test_embedding_inputs_are_the_query_then_the_blocks_after_the_head() -> None
     assert texts[1:] == ("h2", "third", "fourth")
     assert "iban" in texts[0] and "The IBAN of the payee." in texts[0]
     assert "EUR" in texts[0] and "currency" in texts[0]
-    assert embedding_inputs(doc, IBAN_SCHEMA)[1:] == ("fourth",)
+    assert embedding_inputs(doc, IBAN_SCHEMA)[1:] == ("h2", "third", "fourth")
     with pytest.raises(ExtractionError) as caught:
         embedding_inputs(doc, {"type": "object"})
     assert caught.value.code == "schema_refused"
@@ -1175,6 +1241,9 @@ def test_bad_vectors_are_refused(embeddings: Any, code: str) -> None:
     relevance=st.sampled_from(["rarity", "bm25", "semantic"]),
     head=st.integers(0, 6),
     overflow=st.sampled_from(["skip", "stop"]),
+    query=st.one_of(st.none(), st.sampled_from(["iban", "délai de paiement", "?"])),
+    k1=st.floats(0, BM25_K1_MAX),
+    b=st.floats(0, 1),
     data=st.data(),
 )
 def test_every_choice_keeps_the_selection_bounded_ordered_and_deterministic(
@@ -1184,11 +1253,17 @@ def test_every_choice_keeps_the_selection_bounded_ordered_and_deterministic(
     relevance: str,
     head: int,
     overflow: str,
+    query: str | None,
+    k1: float,
+    b: float,
     data: st.DataObject,
 ) -> None:
     doc = _document(*pages)
     options = ExtractionOptions(
         relevance=relevance,  # type: ignore[arg-type]
+        query=query,
+        bm25_k1=k1,
+        bm25_b=b,
         head_excerpts=head,
         overflow=overflow,  # type: ignore[arg-type]
     )
