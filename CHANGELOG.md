@@ -77,7 +77,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     counted 0, and at most 200 properties counted over every level.
     Validation and the dropping of undeclared fields apply at every level;
     provenance stays per top-level field, with a quote on any string leaf.
-  - Excerpts are selected by relevance: the first `HEAD_EXCERPTS` (3) blocks,
+  - Excerpts are selected by relevance: the first `HEAD_EXCERPTS` block (1),
     then the blocks that best match the schema's property names,
     descriptions and string enum members (an exact, deterministic lexical
     score over accent- and case-folded words, ties in reading order). A block
@@ -85,6 +85,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     first one skipped is cut to the room left. The excerpts are still sent in
     reading order. `ExtractionPlan.truncated` is true when any non-empty
     block is not sent whole.
+  - `T52b`: the selection is the caller's choice through
+    `ExtractionOptions`, whose defaults are the selection above: `relevance`
+    (`rarity`, `bm25`, or `semantic` over caller-computed vectors for
+    `embedding_inputs`); `query`, the caller's own question (at most
+    `QUERY_MAX_CHARS`, 4 096 characters), which every method ranks the
+    blocks against in place of the schema's texts, the schema still defining
+    the result; `bm25_k1` (0 to `BM25_K1_MAX`, 3; default 1.2) and `bm25_b`
+    (0 to 1; default 0.75); `head_excerpts` (0 to `HEAD_EXCERPTS_MAX`, 64;
+    default 1) and `overflow` (`skip`, or `stop`). `plan_extraction` takes
+    `options=` and `embeddings=`; new codes `embeddings_missing` and
+    `embeddings_invalid`. `plan_extraction_async(…, embedder=…,
+    batch_size=EMBED_BATCH)` does both steps itself: the caller lends an
+    `EmbeddingProvider` (doctools still holds no credential and opens no
+    connection), the texts go to it `batch_size` (default 64, the
+    gateway's `AI_MAX_EMBED_INPUTS` default) at a time, one call after the
+    other, and the embedder's own errors propagate unchanged.
   - `max_string_chars`, `max_array_items` and `max_output_bytes` keep their
     defaults and accept the caller's values up to `MAX_STRING_CHARS_CEILING`
     (16 384), `MAX_ARRAY_ITEMS_CEILING` (1 000) and
