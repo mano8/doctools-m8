@@ -39,7 +39,9 @@ first one skipped is cut to the room left at the end.
 each of these, its defaults being the behaviour above: the relevance method
 (``rarity``, Okapi ``bm25`` with its two parameters, or ``semantic``: cosine
 similarity over vectors the caller computes for :func:`embedding_inputs`,
-since this module makes no call), the caller's own ``query`` in place of the
+since this module makes no call; :func:`plan_extraction_async` makes the
+calls through an embedder the caller lends it), the caller's own ``query`` in
+place of the
 schema's texts, the number of first blocks taken first (0 to
 :data:`HEAD_EXCERPTS_MAX`), and whether a block that does not fit is
 skipped or ends the selection. The excerpts are then
@@ -99,11 +101,13 @@ from doctools_m8.models import (
     ParsedDocument,
     Provenance,
 )
+from doctools_m8.protocols import EmbeddingProvider
 
 __all__ = [
     "BM25_B",
     "BM25_K1",
     "BM25_K1_MAX",
+    "EMBED_BATCH",
     "EXTRACTOR",
     "HEAD_EXCERPTS",
     "HEAD_EXCERPTS_MAX",
@@ -124,6 +128,7 @@ __all__ = [
     "check_extraction_schema",
     "embedding_inputs",
     "plan_extraction",
+    "plan_extraction_async",
     "validate_extraction",
 ]
 
@@ -165,6 +170,12 @@ BM25_B: Final = 0.75
 
 QUERY_MAX_CHARS: Final = 4096
 """The longest ``ExtractionOptions.query`` a caller may set."""
+
+EMBED_BATCH: Final = 64
+"""
+The texts :func:`plan_extraction_async` sends per embedder call by default:
+the gateway's ``AI_MAX_EMBED_INPUTS`` default.
+"""
 
 MAX_STRING_CHARS_CEILING: Final = 16_384
 """The largest ``ExtractionLimits.max_string_chars`` a caller may set."""
@@ -835,6 +846,75 @@ def plan_extraction(
         input=text,
         excerpts=tuple(excerpts),
         truncated=truncated,
+    )
+
+
+def _batch_size(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("batch_size is an integer of at least 1")
+    return value
+
+
+async def _embed(
+    embedder: EmbeddingProvider, texts: Sequence[str], batch: int
+) -> list[tuple[float, ...]]:
+    """``texts``' vectors, ``batch`` texts per call, one call at a time, in order."""
+    vectors: list[tuple[float, ...]] = []
+    for start in range(0, len(texts), batch):
+        part = texts[start : start + batch]
+        answer = [_vector(value) for value in await embedder.embed(part)]
+        if len(answer) != len(part):
+            raise _invalid_embeddings("the embedder returns one vector per text")
+        if any(len(vector) != embedder.dimensions for vector in answer):
+            raise _invalid_embeddings("a vector is not of the embedder's dimensions")
+        vectors.extend(answer)
+    return vectors
+
+
+async def plan_extraction_async(
+    document: ParsedDocument,
+    schema: Mapping[str, object],
+    *,
+    profile_key: str,
+    schema_name: str,
+    embedder: EmbeddingProvider | None = None,
+    limits: ExtractionLimits | None = None,
+    options: ExtractionOptions | None = None,
+    batch_size: int = EMBED_BATCH,
+) -> ExtractionPlan:
+    """
+    :func:`plan_extraction`, embedding the ``semantic`` method's texts itself.
+
+    The caller lends ``embedder`` (for ``media-service``, an
+    :class:`~doctools_m8.protocols.EmbeddingProvider` over the gateway's
+    ``embedding`` capability, under the caller's own client identity: this
+    module holds no credential and opens no connection). For the
+    ``semantic`` method the :func:`embedding_inputs` texts go to it
+    ``batch_size`` at a time, one call after the other, in order; the other
+    methods never call it. Each answer must be one vector of the embedder's
+    ``dimensions`` per text (``embeddings_invalid``); without an embedder
+    the method raises ``embeddings_missing``. The embedder's own errors
+    propagate unchanged, so the caller keeps its retries. The plan is the
+    one :func:`plan_extraction` gives with the same vectors.
+    """
+    batch = _batch_size(batch_size)
+    options = options or ExtractionOptions()
+    embeddings: list[tuple[float, ...]] | None = None
+    if options.relevance == "semantic":
+        if embedder is None:
+            raise ExtractionError(
+                "embeddings_missing", "the semantic method needs an embedder"
+            )
+        texts = embedding_inputs(document, schema, options=options, limits=limits)
+        embeddings = await _embed(embedder, texts, batch)
+    return plan_extraction(
+        document,
+        schema,
+        profile_key=profile_key,
+        schema_name=schema_name,
+        limits=limits,
+        options=options,
+        embeddings=embeddings,
     )
 
 

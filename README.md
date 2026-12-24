@@ -123,6 +123,13 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   the caller embeds them, for instance through the gateway's `embedding`
   capability, and passes the vectors in the same order as
   `plan_extraction(…, options=…, embeddings=…)`. doctools makes no call.
+  Or, in one call, `await plan_extraction_async(…, embedder=…)`: the caller
+  lends an `EmbeddingProvider` (built over its own gateway client, so
+  doctools still holds no credential and opens no connection), and doctools
+  sends it the texts 64 at a time (`batch_size`, the gateway's
+  `AI_MAX_EMBED_INPUTS` default), one call after the other; the embedder's
+  own errors propagate unchanged, so the caller keeps its retries. A vector
+  count or dimension that does not match raises `embeddings_invalid`.
   Missing or malformed vectors raise `ExtractionError`
   (`embeddings_missing`, `embeddings_invalid`).
   Document text is only ever a JSON string value there, never part of the

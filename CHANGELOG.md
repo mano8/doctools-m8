@@ -95,7 +95,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     (0 to 1; default 0.75); `head_excerpts` (0 to `HEAD_EXCERPTS_MAX`, 64;
     default 1) and `overflow` (`skip`, or `stop`). `plan_extraction` takes
     `options=` and `embeddings=`; new codes `embeddings_missing` and
-    `embeddings_invalid`.
+    `embeddings_invalid`. `plan_extraction_async(…, embedder=…,
+    batch_size=EMBED_BATCH)` does both steps itself: the caller lends an
+    `EmbeddingProvider` (doctools still holds no credential and opens no
+    connection), the texts go to it `batch_size` (default 64, the
+    gateway's `AI_MAX_EMBED_INPUTS` default) at a time, one call after the
+    other, and the embedder's own errors propagate unchanged.
   - `max_string_chars`, `max_array_items` and `max_output_bytes` keep their
     defaults and accept the caller's values up to `MAX_STRING_CHARS_CEILING`
     (16 384), `MAX_ARRAY_ITEMS_CEILING` (1 000) and
