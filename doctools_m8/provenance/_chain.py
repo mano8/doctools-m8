@@ -213,6 +213,22 @@ def _takes_ocr_path(parse: Attestation, plan: ParsePlan) -> bool:
     return False
 
 
+def _require_every_page(parse: Attestation, plan: ParsePlan) -> None:
+    """
+    With OCR, a PDF's plan is every page (amendment A3, required by ``T50b``).
+
+    The sandbox computes the plan and signs it; the verifier also requires
+    it, so a chain from a pre-A3 sandbox (the textless pages only) is refused.
+    """
+    enabled = isinstance(parse.params, ParseParams) and parse.params.ocr_enabled
+    if not enabled or plan.format != "pdf" or plan.pages == 0:
+        return
+    if plan.ocr_pages != tuple(range(1, plan.pages + 1)):
+        raise ProvenanceError(
+            "ocr_plan_incomplete", "an OCR run's PDF plan is not every page"
+        )
+
+
 def _verify_receipt(
     token: object, keys: Mapping[str, bytes], expected: ChainExpectations
 ) -> OcrReceiptPayload:
@@ -359,8 +375,10 @@ def verify_document_chain(
         _single_source(stages.inspect, expected.source_sha256)
         _before(stages.inspect, stages.parse)
     plan = read_parse_plan(stages.parse, parse_result)
+    ocr_path = _takes_ocr_path(stages.parse, plan)
+    _require_every_page(stages.parse, plan)
     receipt: OcrReceiptPayload | None = None
-    if _takes_ocr_path(stages.parse, plan):
+    if ocr_path:
         receipt, final = _ocr_chain(stages, receipts, gateway_receipt_keys, expected)
     else:
         final = _no_ocr_final(stages, receipts)

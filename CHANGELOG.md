@@ -15,6 +15,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with a `refused` line naming the rule (deploy it `0400`). The verifiers and
   the README name the status file's bytes as the input for untrusted files:
   only bytes pass the strict parse that refuses a duplicate key.
+- `T50b`: `verify_document_chain` requires, when the run enabled OCR and the
+  input is a PDF of at least one page, that the attested OCR plan is every
+  page; otherwise it raises `ProvenanceError` with the new reason
+  `ocr_plan_incomplete`. **Breaking for old chains:** a chain attested by a
+  `0.2.0` sandbox (the textless pages only) is refused. `ParsePlan` gains
+  `format`, the attested input format.
 
 ### Added
 
@@ -121,8 +127,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `linux/amd64`, from the same hash-lock `requirements/docling.txt` (the two
   platforms resolve to the same 108 pins and hashes, each with a wheel).
   `DoclingLimits.threads` stays 1 by default and accepts 1 to
-  `DOCLING_THREADS_MAX` (4); the fixtures parse byte-identically at 1 and at 4,
-  so `threads` stays out of `config`. A Docling sandbox kind needs a
+  `DOCLING_THREADS_MAX` (4); on arm64 (`SINGLE_THREAD_MACHINES`) the parser
+  applies 1 and logs it (`applied_threads`, `DoclingParser.threads`), since 4
+  threads there did not always parse reproducibly. Box coordinates are
+  rounded to `BBOX_DECIMALS` (2) decimals of a point. The fixtures parse
+  byte-identically at 1 and twice at 4, so `threads` stays out of `config`. A Docling sandbox kind needs a
   `memory_bytes` of at least 5 GiB (the arm64 peak at 4 threads is
   4271 MiB) and an `nproc` of at least 32.
 - `doctools_m8.docling_models` (core, no Docling and no network code): the
