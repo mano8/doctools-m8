@@ -380,7 +380,7 @@ def chains(draw: st.DrawFn) -> Draft:
     # A3: the OCR path's plan is every page. The no-OCR path: OCR disabled,
     # or enabled with an empty plan (a text format).
     enabled = ocr or draw(st.booleans())
-    return draft(
+    value = draft(
         ocr=ocr,
         inspect=draw(st.booleans()),
         pages=pages,
@@ -388,6 +388,9 @@ def chains(draw: st.DrawFn) -> Draft:
         first=draw(st.integers(min_value=1, max_value=4)),
         ocr_enabled=enabled,
     )
+    if enabled and not ocr:  # T50b: only a text format has no plan with OCR
+        value.result.update(format="txt", parser="plaintext")
+    return value
 
 
 @settings(max_examples=60, deadline=None)
@@ -461,6 +464,41 @@ def test_reasons_are_typed(mutation: Mutation, reason: str) -> None:
 def test_a_parse_that_skipped_its_ocr_plan_is_refused() -> None:
     value = draft(ocr=False, ocr_enabled=True)
     assert refused(value.build()) == "ocr_plan_skipped"
+
+
+# -- with OCR, a PDF's plan is every page (T50b) ----------------------------------
+
+
+def _ocr_run(value: Draft) -> Draft:
+    value.parse["params"].update(ocr_enabled=True)
+    value.expect.update(expected_ocr_enabled=True)
+    return value
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [(1, 2), (2, 3), (1, 3), (2,)],
+    ids=["missing the last", "missing the first", "a gap", "pre-A3 textless only"],
+)
+def test_an_ocr_plan_that_is_not_every_page_is_refused(plan: tuple[int, ...]) -> None:
+    value = draft(pages=3, ocr_pages=plan)
+    assert refused(value.build()) == "ocr_plan_incomplete"
+
+
+def test_an_ocr_run_of_a_pdf_with_no_plan_is_refused() -> None:
+    """A 0.2.0 sandbox planned nothing for an all-text PDF: refused now."""
+    value = _ocr_run(draft(ocr=False, ocr_pages=()))
+    assert refused(value.build()) == "ocr_plan_incomplete"
+
+
+def test_every_page_and_the_paths_without_a_pdf_plan_are_accepted() -> None:
+    whole = verify(draft(pages=3, ocr_pages=(1, 2, 3)).build())
+    assert whole.plan.ocr_pages == (1, 2, 3) and whole.plan.format == "pdf"
+    text = _ocr_run(draft(ocr=False, ocr_pages=()))
+    text.result.update(format="txt", parser="plaintext")
+    assert verify(text.build()).merge is None
+    disabled = verify(draft(ocr=False, ocr_enabled=False, ocr_pages=()).build())
+    assert disabled.merge is None and disabled.plan.ocr_pages == ()
 
 
 def test_a_second_receipt_is_refused() -> None:
@@ -717,7 +755,7 @@ def test_no_cryptography_import_outside_ai_sdk_m8_signed() -> None:
 
 
 def test_the_reason_set_is_closed() -> None:
-    assert len(REASONS) == 21
+    assert len(REASONS) == 22
     assert ChainExpectations.__dataclass_fields__.keys() >= {
         "expected_parent",
         "source_sha256",

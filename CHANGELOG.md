@@ -15,6 +15,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with a `refused` line naming the rule (deploy it `0400`). The verifiers and
   the README name the status file's bytes as the input for untrusted files:
   only bytes pass the strict parse that refuses a duplicate key.
+- `T50b`: `verify_document_chain` requires, when the run enabled OCR and the
+  input is a PDF of at least one page, that the attested OCR plan is every
+  page; otherwise it raises `ProvenanceError` with the new reason
+  `ocr_plan_incomplete`. **Breaking for old chains:** a chain attested by a
+  `0.2.0` sandbox (the textless pages only) is refused. `ParsePlan` gains
+  `format`, the attested input format.
 
 ### Added
 

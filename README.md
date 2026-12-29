@@ -313,7 +313,11 @@ time; signatures go through `ai_sdk_m8.signed`.
   hash, and one `merge` that links the partial envelope's digest, the
   receipt's `result_sha256` and its four `ocr_execution` fields. Only `done`
   records are linked; every record must name the expected parent; invocation
-  ids and ordinals are distinct and ordinals increase along the graph.
+  ids and ordinals are distinct and ordinals increase along the graph. When
+  the run enabled OCR and the input is a PDF of at least one page, the
+  attested plan must be every page (amendment A3), else `ocr_plan_incomplete`:
+  a chain attested by a `0.2.0` sandbox, which planned only the pages without
+  a text layer, is refused.
   `expected` is a `ChainExpectations`. The returned `VerifiedChain` carries
   the final attested output, the chain identity (invocation ids, `kid`s,
   the receipt's `execution_id`), the receipt's `ocr_execution` and each
