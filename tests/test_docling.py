@@ -187,6 +187,33 @@ def test_an_item_spanning_pages_is_cut_at_its_charspans() -> None:
     ]
 
 
+def test_box_coordinates_are_rounded_to_a_hundredth_of_a_point() -> None:
+    assert docling_mod.BBOX_DECIMALS == 2
+    document = _document(1)
+    prov = ProvenanceItem(
+        page_no=1,
+        bbox=BoundingBox(
+            l=49.15293884277344,
+            t=90.72233581542969,
+            r=500.8285827636719,
+            b=164.5353546142578,
+            coord_origin=CoordOrigin.TOPLEFT,
+        ),
+        charspan=(0, 0),
+    )
+    document.add_text(DocItemLabel.TEXT, "x", prov=prov)
+    (block,) = (
+        to_parsed_document(document, page_count=1, max_text_bytes=99).pages[0].blocks
+    )
+    assert block.bbox is not None
+    assert (block.bbox.x0, block.bbox.y0, block.bbox.x1, block.bbox.y1) == (
+        49.15,
+        627.46,
+        500.83,
+        701.28,
+    )
+
+
 def test_one_item_on_one_page_unions_its_boxes() -> None:
     document = _document(1)
     item = document.add_text(DocItemLabel.TEXT, "two lines", prov=_prov(1, 100))
@@ -683,6 +710,36 @@ def test_threads_are_bounded_with_a_default_of_one() -> None:
             DoclingLimits(threads=value)
 
 
+@pytest.mark.parametrize(
+    ("machine", "applied"),
+    [("aarch64", 1), ("arm64", 1), ("ARM64", 1), ("x86_64", 4), ("AMD64", 4)],
+)
+def test_arm64_applies_one_thread_whatever_is_asked(machine: str, applied: int) -> None:
+    assert docling_mod.SINGLE_THREAD_MACHINES == {"aarch64", "arm64"}
+    assert docling_mod.applied_threads(4, machine) == applied
+    assert docling_mod.applied_threads(1, machine) == 1
+
+
+@pytest.mark.parametrize(("machine", "applied"), [("aarch64", 1), ("x86_64", 4)])
+def test_the_applied_count_is_logged_only_when_it_differs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    machine: str,
+    applied: int,
+) -> None:
+    monkeypatch.setattr(docling_mod.platform, "machine", lambda: machine)
+    with caplog.at_level("WARNING", logger="doctools_m8.docling"):
+        assert docling_mod.applied_threads(4) == applied
+        assert docling_mod._threads(4) == applied
+    if applied == 1:
+        assert caplog.messages == [
+            f"docling threads: 4 requested, 1 applied on {machine} "
+            "(reproducible output)"
+        ]
+    else:
+        assert caplog.messages == []
+
+
 def _parse_in_a_fresh_process(threads: int) -> bytes:
     _need_models()
     done = subprocess.run(
@@ -698,10 +755,13 @@ def _parse_in_a_fresh_process(threads: int) -> bytes:
 def test_the_fixtures_parse_byte_identically_at_one_and_at_the_ceiling() -> None:
     """
     ``threads`` stays outside ``config`` only while this holds (T65a): the
-    output is the same at 1 and at the ceiling, each in its own process, and
-    each child checks that torch ran with the count it was given.
+    output is the same at 1 and, twice, at the ceiling, each in its own
+    process, and each child checks that torch ran with the count applied (the
+    ceiling on x86_64, 1 on arm64). Boxes are rounded to ``BBOX_DECIMALS``
+    (decided 2026-12-29, after arm64 differed at 4 threads in 2 runs of 8).
     """
     one = _parse_in_a_fresh_process(1)
     ceiling = _parse_in_a_fresh_process(DOCLING_THREADS_MAX)
+    again = _parse_in_a_fresh_process(DOCLING_THREADS_MAX)
     assert one.count(b"\n") == 2
-    assert one == ceiling
+    assert one == ceiling == again
