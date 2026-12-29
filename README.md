@@ -214,9 +214,17 @@ that file). The model lock is shared. The native libraries' versions are in
 
 **Threads (`T65a`).** `DoclingLimits.threads` is torch's intra-op thread
 count: 1 by default, configurable from 1 to `DOCLING_THREADS_MAX` (4).
-Docling's own threads come on top. Like every limit it is not part of
-`config`, which holds because the fixtures parse byte-identically at 1 and
-at 4, each in a fresh process (`tests/test_docling.py`). The CI job `docling`
+Docling's own threads come on top. On arm64 the parser applies 1 whatever
+is asked, and logs `docling threads: 4 requested, 1 applied on aarch64`, so
+one setting serves both platforms (`applied_threads`, `DoclingParser.threads`):
+there, 4 threads did not always parse byte-identically to 1 (2 CI runs in
+about 8 differed in the last digits of a table's box) and gained only about
+1 s in 15. Every box coordinate is rounded to a hundredth of a point
+(`BBOX_DECIMALS`, about 0.0035 mm), since the models compute in single
+precision and the split across threads can move the last digits (both
+decided 2026-12-29). Like every limit, `threads` is not part of `config`,
+which holds because the fixtures parse byte-identically at 1 and twice at
+4, each in a fresh process (`tests/test_docling.py`). The CI job `docling`
 prints the peaks at 1 and at 4 threads on both platforms
 (`tests/docker/docling_child.py peaks`): address space (`VmPeak`, what
 `memory_bytes` bounds), resident memory and the most threads at once.
@@ -230,10 +238,12 @@ Measured in CI (GitHub-hosted runners, PR #32) on the four-page corpus, with
 | arm64 | 1 | 3701 MiB | 1381 MiB | 13 | 3.9 s | 15.7 s |
 | arm64 | 4 | 4271 MiB | 1373 MiB | 24 | 3.9 s | 14.7 s |
 
-Every count stays under an `nproc` of 32. The address-space peak reaches
-4271 MiB at 4 threads on arm64, above 4 GiB, so a Docling sandbox kind
-requires a `memory_bytes` of at least 5 GiB, whatever its `threads`
-(decided 2026-12-21, with `DOCLING_THREADS_MAX` kept at 4).
+The arm64 row at 4 threads was measured before arm64 was held to one
+thread; it now runs as the row at 1. Every count stays under an `nproc` of
+32. A Docling sandbox kind requires a `memory_bytes` of at least 5 GiB,
+whatever its `threads` (decided 2026-12-21, with `DOCLING_THREADS_MAX` kept
+at 4, when the arm64 peak at 4 threads was 4271 MiB); with arm64 on one
+thread, the highest peak is now 3701 MiB, which leaves more room under it.
 
 ## Parser sandbox
 

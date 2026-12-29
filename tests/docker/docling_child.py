@@ -10,7 +10,7 @@ scanned page and a list page, then a ruled table. A fresh process per value
 keeps torch's process-wide thread setting from leaking between values.
 
 * ``identity`` prints the JCS of every parsed document, then fails unless
-  torch ran with exactly THREADS intra-op threads. ``tests/test_docling.py``
+  torch ran with exactly the parser's applied threads: THREADS, or 1 on arm64. ``tests/test_docling.py``
   compares the bytes at 1 and at ``DOCLING_THREADS_MAX``.
 * ``peaks`` prints, as JSON: the machine, the peak virtual size (``VmPeak``,
   what the sandbox's ``RLIMIT_AS`` bounds), the peak resident size
@@ -89,7 +89,7 @@ def identity(threads: int) -> int:
             document = parser.parse(path)
             sys.stdout.buffer.write(canonicalize(document.model_dump(mode="json")))
             sys.stdout.buffer.write(b"\n")
-    if torch.get_num_threads() != threads:
+    if torch.get_num_threads() != parser.threads:
         print(f"torch ran with {torch.get_num_threads()} threads", file=sys.stderr)
         return 1
     return 0
@@ -119,6 +119,7 @@ def peaks(threads: int) -> int:
     report = {
         "machine": platform.machine(),
         "threads_setting": threads,
+        "threads_applied": parser.threads,
         "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
         "vm_peak_mib": round(_kib("VmPeak") / 1024),
         "vm_hwm_mib": round(_kib("VmHWM") / 1024),

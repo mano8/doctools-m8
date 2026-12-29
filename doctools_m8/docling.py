@@ -41,7 +41,9 @@ Importing this module needs the ``docling`` extra.
 from __future__ import annotations
 
 import io
+import logging
 import os
+import platform
 import stat
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -83,17 +85,22 @@ from doctools_m8.models import BBox, Block, BlockKind, Page, ParsedDocument
 from doctools_m8.pdf import PDF_MEDIA_TYPE, pdfium_versions
 
 __all__ = [
+    "BBOX_DECIMALS",
     "DOCLING_MEDIA_TYPES",
     "DOCLING_THREADS_MAX",
     "OFFLINE_ENV",
     "RUNTIME_PACKAGES",
+    "SINGLE_THREAD_MACHINES",
     "DoclingError",
     "DoclingLimits",
     "DoclingParser",
+    "applied_threads",
     "parser_config",
     "runtime_versions",
     "to_parsed_document",
 ]
+
+_LOG = logging.getLogger(__name__)
 
 DOCLING_MEDIA_TYPES: Final = frozenset({PDF_MEDIA_TYPE})
 """The D-12 V1 formats this parser accepts; everything else is ``unsupported_format``."""
@@ -104,6 +111,26 @@ The most torch intra-op threads a caller may set (``T65a``, accepted 2026-12-12)
 
 Docling adds its own threads to this count; 4 keeps the peak below the
 ``nproc`` budget of a Docling sandbox kind (``T65`` decision 5: 32).
+"""
+
+SINGLE_THREAD_MACHINES: Final = frozenset({"aarch64", "arm64"})
+"""
+Machines where Docling runs on one torch thread, whatever ``threads`` asks.
+
+On arm64, 4 threads did not always parse the fixtures byte-identically to 1
+thread (2 CI runs in about 8 differed in the last digits of a table's box),
+and they gained only about 1 s in 15. One thread there is reproducible and
+has the lower address-space peak (decided 2026-12-29).
+"""
+
+BBOX_DECIMALS: Final = 2
+"""
+The decimals of a PDF point every box coordinate is rounded to (0.01 pt).
+
+The layout and table models compute in single precision, and how the work is
+split across threads can change a coordinate's last digits. Rounding to a
+hundredth of a point (about 0.0035 mm) keeps the output stable at every
+``threads`` value (decided 2026-12-29).
 """
 
 OFFLINE_ENV: Final = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
@@ -181,11 +208,14 @@ class DoclingLimits(BaseModel):
     max_text_bytes: PositiveInt = 64 * 1024 * 1024
     threads: Annotated[int, Field(ge=1, le=DOCLING_THREADS_MAX)] = 1
     """
-    Torch intra-op threads, 1 to :data:`DOCLING_THREADS_MAX` (``T65a``).
+    Torch intra-op threads asked for, 1 to :data:`DOCLING_THREADS_MAX` (``T65a``).
 
-    Docling adds its own threads to this count. Like every limit it is not in
-    ``config``: the fixtures parse byte-identically at 1 and at the ceiling,
-    on x86_64 and on arm64 (``tests/test_docling.py``).
+    Docling adds its own threads to this count. On a machine of
+    :data:`SINGLE_THREAD_MACHINES` (arm64) the parser applies 1 and logs it,
+    so one setting serves both platforms (:func:`applied_threads`). Like every
+    limit it is not in ``config``: with boxes rounded to
+    :data:`BBOX_DECIMALS`, the fixtures parse byte-identically at 1 and twice
+    at the ceiling, on x86_64 and on arm64 (``tests/test_docling.py``).
     """
 
 
@@ -275,15 +305,20 @@ def _text(item: DocItem, document: DoclingDocument) -> str | None:
     return None
 
 
+def _point(value: float) -> float:
+    """``value`` rounded to :data:`BBOX_DECIMALS` decimals of a point."""
+    return round(value, BBOX_DECIMALS)
+
+
 def _bbox(provs: Sequence[ProvenanceItem], height: float | None) -> BBox | None:
     if height is None:
         return None
     boxes = [prov.bbox.to_bottom_left_origin(height) for prov in provs]
     return BBox(
-        x0=min(min(box.l, box.r) for box in boxes),
-        y0=min(min(box.b, box.t) for box in boxes),
-        x1=max(max(box.l, box.r) for box in boxes),
-        y1=max(max(box.b, box.t) for box in boxes),
+        x0=_point(min(min(box.l, box.r) for box in boxes)),
+        y0=_point(min(min(box.b, box.t) for box in boxes)),
+        x1=_point(max(max(box.l, box.r) for box in boxes)),
+        y1=_point(max(max(box.b, box.t) for box in boxes)),
     )
 
 
@@ -371,6 +406,30 @@ def to_parsed_document(
 # -- the parser -------------------------------------------------------------
 
 
+def applied_threads(requested: int, machine: str | None = None) -> int:
+    """
+    The torch threads Docling runs with: ``requested``, or 1 on arm64.
+
+    ``machine`` defaults to :func:`platform.machine`; a machine of
+    :data:`SINGLE_THREAD_MACHINES`, in any case, gets 1.
+    """
+    machine = platform.machine() if machine is None else machine
+    return 1 if machine.lower() in SINGLE_THREAD_MACHINES else requested
+
+
+def _threads(requested: int) -> int:
+    """:func:`applied_threads` on this machine, logged when it is not ``requested``."""
+    applied = applied_threads(requested)
+    if applied != requested:
+        _LOG.warning(
+            "docling threads: %d requested, %d applied on %s (reproducible output)",
+            requested,
+            applied,
+            platform.machine(),
+        )
+    return applied
+
+
 def _converter(models_root: str, threads: int) -> DocumentConverter:
     options = PdfPipelineOptions(
         artifacts_path=models_root,
@@ -427,7 +486,9 @@ class DoclingParser:
         versions = runtime_versions()
         self.version = f"{__version__}+docling.{versions['docling']}"
         self.config: Mapping[str, object] = parser_config(self.lock, versions)
-        self._converter = _converter(root, self.limits.threads)
+        # The torch threads applied: ``limits.threads``, or 1 on arm64.
+        self.threads = _threads(self.limits.threads)
+        self._converter = _converter(root, self.threads)
         self._converter.initialize_pipeline(InputFormat.PDF)
         _verify(root, self.lock)
 
