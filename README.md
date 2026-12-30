@@ -13,9 +13,9 @@ incremental reader, the PDF and plain-text parsers, the parser sandbox
 supervisor (invocations, private execution tree, attestation) and the
 provenance verifier for the sandbox-attestation and gateway-receipt chain.
 
-> Status: alpha (`0.2.0`). The pure-Python core, the PDF and plain-text
-> parsers, the sandbox supervisor and the provenance verifier are released;
-> OCR planning, chunking and extraction follow in `0.3.0`. See
+> Status: alpha (`0.3.0`). The pure-Python core, the PDF and plain-text
+> parsers, the sandbox supervisor, the provenance verifier, OCR planning,
+> chunking, extraction and the `[docling]` extra are released. See
 > [CHANGELOG.md](https://github.com/mano8/doctools-m8/blob/main/CHANGELOG.md).
 
 ## Core modules
