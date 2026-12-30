@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+OCR planning, structural chunking and evidence-bound extraction, and the
+`[docling]` extra with its worker image. With OCR enabled, every PDF page
+is planned (amendment A3), and the provenance verifier now requires it, so
+a chain attested by a `0.2.0` sandbox is refused (see Security).
+
 ### Security
 
 - `T42b`: the `sandbox` and `provenance` extras require
@@ -262,6 +269,7 @@ provenance verifier. `0.1.0` was the empty scaffold.
   `pdf`, `sandbox`, `provenance` and `docling` extras are declared as
   placeholders for later waves.
 
-[Unreleased]: https://github.com/mano8/doctools-m8/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mano8/doctools-m8/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mano8/doctools-m8/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mano8/doctools-m8/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mano8/doctools-m8/releases/tag/v0.1.0

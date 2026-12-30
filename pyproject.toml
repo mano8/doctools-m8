@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "doctools-m8"
-version = "0.2.0"
+version = "0.3.0"
 description = "Media-neutral document toolkit: models, revisions, the versioned artifact envelope, the PDF/plain-text parsers, the parser sandbox supervisor and the provenance verifier."
 readme = "README.md"
 license = "Apache-2.0"
