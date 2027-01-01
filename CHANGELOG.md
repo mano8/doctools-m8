@@ -6,7 +6,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-30
+## [0.3.0] - 2027-01-01
 
 OCR planning, structural chunking and evidence-bound extraction, and the
 `[docling]` extra with its worker image. With OCR enabled, every PDF page
