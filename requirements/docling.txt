@@ -1526,8 +1526,8 @@ pyyaml==6.0.4 \
     #   rapidocr
     #   transformers
     # from https://pypi.org/simple
-rapidocr==3.10.0 \
-    --hash=sha256:2fc34e26cd0f48514804a94f8832283039c7334076bff60768b1fed9ad068050
+rapidocr==3.10.1 \
+    --hash=sha256:2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d
     # via docling-slim
     # from https://pypi.org/simple
 referencing==0.37.0 \
