@@ -7,3 +7,11 @@
 **/__pycache__
 .coverage*
 coverage.xml
+# Local files the test stage's COPY . /src must never bake into a layer.
+.env*
+*.local
+.venv
+venv
+dist
+build
+*.egg-info

@@ -363,7 +363,7 @@ def _apply_ocr(
         merged = planner.merge(document, ocr)
     except OcrMergeError:
         raise ChildFailure("ocr_mismatch") from None
-    filled = [ocr_page.index + 1 for ocr_page in ocr.pages]
+    filled = [page.page_number for page in merged.pages if page.ocr]
     return merged, filled, list(planner.plan(merged).pages)
 
 

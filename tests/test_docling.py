@@ -187,6 +187,40 @@ def test_an_item_spanning_pages_is_cut_at_its_charspans() -> None:
     ]
 
 
+def test_a_table_spanning_pages_is_kept_whole_on_its_first_page() -> None:
+    """Its Markdown export is not what its (0, 0) charspans index."""
+    document = _document(3)
+    _table(document, 2)
+    table = document.tables[0]
+    table.prov.append(_prov(3, 40))
+    parsed = to_parsed_document(document, page_count=3, max_text_bytes=999)
+    assert [len(page.blocks) for page in parsed.pages] == [0, 1, 0]
+    (block,) = parsed.pages[1].blocks
+    assert block.kind == "table" and "North" in block.text and "120" in block.text
+    assert block.bbox is not None and block.bbox.y1 == 792 - 300
+
+
+@pytest.mark.parametrize(
+    ("spans", "message"),
+    [
+        (((0, 15), (16, 40)), "off its text"),
+        (((0, 10), (16, 33)), "leave text out"),
+        (((0, 0), (0, 0)), "leave text out"),
+    ],
+    ids=["past-the-end", "a-gap", "empty-spans"],
+)
+def test_charspans_that_do_not_cover_the_text_are_malformed(
+    spans: tuple[tuple[int, int], tuple[int, int]], message: str
+) -> None:
+    document = _document()
+    text = "end of page one start of page two"
+    item = document.add_text(DocItemLabel.TEXT, text, prov=_prov(1, 700, spans[0]))
+    item.prov.append(_prov(2, 40, spans[1]))
+    with pytest.raises(DoclingError, match=message) as caught:
+        to_parsed_document(document, page_count=2, max_text_bytes=99)
+    assert caught.value.code == "malformed"
+
+
 def test_box_coordinates_are_rounded_to_a_hundredth_of_a_point() -> None:
     assert docling_mod.BBOX_DECIMALS == 2
     document = _document(1)

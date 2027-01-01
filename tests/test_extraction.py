@@ -224,6 +224,26 @@ def test_max_excerpts_stops_the_selection() -> None:
     assert exact.truncated is False
 
 
+def test_the_cut_block_never_passes_max_excerpts() -> None:
+    """A block skipped early is not cut in once later blocks fill the cap."""
+    doc = _document(["x" * 500, "alpha", "beta"])
+    head = ExtractionOptions(head_excerpts=3)  # reading order: skip, take, take
+    small = plan_extraction(
+        _document(["alpha", "beta"]), SCHEMA, profile_key="p", schema_name="s"
+    )
+    limits = ExtractionLimits(max_input_chars=len(small.input) + 150, max_excerpts=2)
+    plan = plan_extraction(
+        doc, SCHEMA, profile_key="p", schema_name="s", limits=limits, options=head
+    )
+    assert [e.text for e in plan.excerpts] == ["alpha", "beta"]
+    assert plan.truncated is True
+    roomy = ExtractionLimits(max_input_chars=len(small.input) + 150, max_excerpts=3)
+    cut = plan_extraction(
+        doc, SCHEMA, profile_key="p", schema_name="s", limits=roomy, options=head
+    )
+    assert len(cut.excerpts) == 3 and cut.excerpts[0].truncated
+
+
 def test_an_empty_document_plans_no_excerpt() -> None:
     plan = _plan(_document([" ", ""]))
     assert plan.excerpts == ()
@@ -385,6 +405,8 @@ REFUSED = {
     "float length": _prop({"type": "string", "maxLength": 1.5}),
     "min above max length": _prop({"type": "string", "minLength": 4, "maxLength": 2}),
     "format": _prop({"type": "string", "format": "email"}),
+    "format not text": _prop({"type": "string", "format": ["date"]}),
+    "format a mapping": _prop({"type": "string", "format": {"date": 1}}),
     "property description": _prop({"type": "string", "description": ["x"]}),
     "required not list": _with(required="title"),
     "required unknown": _with(required=["nope"]),

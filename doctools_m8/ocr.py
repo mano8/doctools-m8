@@ -154,6 +154,11 @@ class OcrPlanner:
         """
         ``partial`` with each returned page's blocks replaced by its OCR text.
 
+        A returned page whose OCR text is blank never replaces a text layer:
+        a page with text-layer blocks keeps them and stays unfilled, so it is
+        still planned (``missing``) and the envelope stays partial. A blank
+        page with no text layer is filled with no blocks.
+
         Raises :class:`OcrMergeError` when an OCR page is not planned (a page
         already OCR'd, beyond the document, or repeated).
         """
@@ -164,6 +169,8 @@ class OcrPlanner:
         pages = list(partial.pages)
         for ocr_page, number in zip(ocr.pages, numbers, strict=True):
             blocks = split_blocks(ocr_page.markdown, number, source="ocr")
+            if not blocks and pages[number - 1].blocks:
+                continue
             pages[number - 1] = Page(
                 page_number=number,
                 width=pages[number - 1].width,

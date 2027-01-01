@@ -346,6 +346,26 @@ def test_a_text_only_pdf_ends_with_only_ocr_blocks(box: Path) -> None:
     assert [b["text"] for b in blocks] == ["# Page 1", "# Page 2"]
 
 
+def test_blank_ocr_on_a_text_page_keeps_its_text_and_stays_partial(
+    box: Path,
+) -> None:
+    """A returned page with blank Markdown never erases its text layer."""
+    merge = Merge(box, [[("Title", 20)], "scan"])
+    blank = [
+        {"index": i, "width_px": 612, "height_px": 792, "markdown": " \n"}
+        for i in (0, 1)
+    ]
+    merge.write(ocr=canonicalize({"pages": blank}))
+    assert run(merge_spec()) == EXIT_OK
+    body = result(box)
+    assert body["ocr_pages"] == [2] and body["missing_pages"] == [1]
+    final = envelope_of(box / "out" / DOCUMENT_FILENAME)
+    assert final["partial"] is True
+    pages = final["document"]["pages"]
+    assert pages[0] == merge.header["document"]["pages"][0]
+    assert pages[1]["ocr"] is True and pages[1]["blocks"] == []
+
+
 def test_a_planned_page_the_gateway_did_not_return_stays_partial(box: Path) -> None:
     """A3 rule 3: a mixed PDF's unreturned text page keeps its text layer."""
     merge = Merge(box, [[("Title", 20)], "scan", [("Last words", 12)]])

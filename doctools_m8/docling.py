@@ -336,10 +336,30 @@ def _texted_items(document: DoclingDocument) -> Iterator[tuple[DocItem, str]]:
             yield item, text
 
 
+def _require_covered(item: DocItem, text: str) -> None:
+    """Every non-blank character of ``text`` lies in one of its charspans."""
+    covered = [False] * len(text)
+    for prov in item.prov:
+        start, end = prov.charspan
+        if not 0 <= start <= end <= len(text):
+            raise DoclingError(
+                "malformed", f"{item.self_ref} has a charspan off its text"
+            )
+        covered[start:end] = [True] * (end - start)
+    if any(not inside and not char.isspace() for inside, char in zip(covered, text)):
+        raise DoclingError("malformed", f"{item.self_ref}'s charspans leave text out")
+
+
 def _pieces(
     item: DocItem, text: str, page_count: int
 ) -> Iterator[tuple[int, str, list[ProvenanceItem]]]:
-    """``(page, text, provenance)``: one non-blank piece per page the item spans."""
+    """
+    ``(page, text, provenance)``: one non-blank piece per page the item spans.
+
+    A table's text is its Markdown export, which its charspans do not index:
+    a table spanning pages is one block on its first page. Any other item is
+    cut at its charspans, which must cover all of its text.
+    """
     if not item.prov:
         raise DoclingError("malformed", f"{item.self_ref} has no provenance")
     pages = sorted({prov.page_no for prov in item.prov})
@@ -349,6 +369,17 @@ def _pieces(
     if len(pages) == 1:
         yield pages[0], text, list(item.prov)
         return
+    yield from _spanned(item, text, pages[0])
+
+
+def _spanned(
+    item: DocItem, text: str, first: int
+) -> Iterator[tuple[int, str, list[ProvenanceItem]]]:
+    """The pieces of an item spanning pages; a table stays whole on ``first``."""
+    if isinstance(item, TableItem):
+        yield first, text, [prov for prov in item.prov if prov.page_no == first]
+        return
+    _require_covered(item, text)
     for prov in item.prov:
         start, end = prov.charspan
         if text[start:end].strip():
@@ -373,7 +404,9 @@ def to_parsed_document(
     (Docling's furniture layer) are kept as ``text``, and so is text inside a
     region the layout model called a picture. A picture itself, and any other
     item without text, yields no block. An item spanning several pages yields
-    one block per page, cut at its provenance charspans.
+    one block per page, cut at its provenance charspans, which must cover its
+    text (else ``malformed``); a table spanning pages is one block on its
+    first page.
     """
     heights = {
         number: page.size.height if page.size.height > 0 else None

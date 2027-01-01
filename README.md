@@ -51,7 +51,9 @@ provenance verifier for the sandbox-attestation and gateway-receipt chain.
   (`ocr_mismatch`). A planned page that was not returned is a per-page
   failure: it keeps its text-layer blocks (`ocr = false`), stays in the
   merged document's plan (`OcrPlan.missing`), and its envelope is
-  `partial`. `OcrPlanner().textless(document)` lists the pages without a
+  `partial`. So does a returned page whose Markdown is blank when it has
+  text-layer blocks: blank OCR never erases a text layer. A blank page with
+  no text layer is filled with no blocks. `OcrPlanner().textless(document)` lists the pages without a
   text layer, which a run without OCR reports. One OCR call covers at most
   the gateway's `AI_MAX_OCR_PAGES`, so the deploying service refuses OCR for
   a longer PDF before any call. The OCR result is any object shaped like
@@ -172,7 +174,10 @@ stays a gateway capability. Its blocks carry the structure Docling detected
 gives the chunker richer kinds than the text-layer parser's `text`. It never
 drops text-layer text on a model's guess: page headers and footers, and text
 inside a region the layout model called a picture, are kept as `text` blocks.
-Pages with no text keep no blocks, so the OCR planner selects them as it does
+An item spanning pages becomes one block per page, cut at its provenance
+charspans; charspans that leave any of its text out, or point past it, raise
+`malformed`. A table spanning pages is one block on its first page, because
+its Markdown is not the text its charspans index. Pages with no text keep no blocks, so the OCR planner selects them as it does
 for `PdfiumParser`.
 
 - **Format fence.** It parses `application/pdf` only. Every other declared

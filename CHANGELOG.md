@@ -165,6 +165,29 @@ a chain attested by a `0.2.0` sandbox is refused (see Security).
   needs no `[pdf]` extra. `doctools_m8.pdf` still exports it, and it takes
   a keyword-only `source`.
 
+### Fixed
+
+Found by the code review before the `0.3.0` publish (issue #45).
+
+- `plan_extraction`: the first block skipped for size was cut in after later
+  blocks had filled `max_excerpts`, so a plan could carry one excerpt more
+  than the cap. The cut block now respects the cap.
+- `check_extraction_schema`: a `format` that is not text (a list or a
+  mapping) raised `TypeError`; it is now refused with `ExtractionError`
+  `schema_refused`.
+- `OcrPlanner.merge`: a returned page with blank Markdown replaced its
+  text-layer blocks with none, and the envelope was not marked `partial`.
+  A page with a text layer now keeps it and stays planned (`missing`, so
+  the envelope is `partial`); the merge job's `ocr_pages` lists only the
+  pages OCR filled.
+- `DoclingParser`: a table spanning pages was cut at charspans that index
+  its cell text, not its Markdown, so it was dropped (Docling gives tables
+  `(0, 0)`). It is now one block on its first page. Any other item spanning
+  pages must have charspans that cover its text, else `malformed`.
+- `.dockerignore` keeps `.env*`, `*.local`, virtual environments and build
+  output out of the Docling test image, whose stage copies the whole
+  context.
+
 ## [0.2.0] - 2026-12-05
 
 The first functional release: the core models, revisions and envelope, the

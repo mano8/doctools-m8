@@ -155,6 +155,15 @@ def test_a_planned_page_not_returned_keeps_its_text_layer() -> None:
     assert PLANNER.plan(merged).pages == (1,)  # its OCR failed
 
 
+def test_blank_ocr_never_replaces_a_text_layer() -> None:
+    """A blank OCR page keeps the text layer and stays planned: partial."""
+    partial = document("ts")
+    merged = PLANNER.merge(partial, FakeResult((FakePage(0, " \n\n"), FakePage(1, ""))))
+    assert merged.pages[0] == partial.pages[0]  # the text layer, ocr = false
+    assert merged.pages[1].ocr and merged.pages[1].blocks == ()  # a blank scan
+    assert PLANNER.plan(merged).pages == (1,)
+
+
 @pytest.mark.parametrize(
     "ocr",
     [
@@ -217,12 +226,15 @@ def test_merge_keeps_page_order_and_every_unreturned_page(
     assert [p.page_number for p in merged.pages] == [
         p.page_number for p in partial.pages
     ]
+    blank = {page.index + 1 for page in ocr.pages if not page.markdown.strip()}
+    kept = {p.page_number for p in partial.pages if p.blocks} & blank
     for before, after in zip(partial.pages, merged.pages, strict=True):
-        if before.page_number in returned:
+        if before.page_number in returned - kept:
             assert after.ocr and {b.source for b in after.blocks} <= {"ocr"}
         else:
             assert after == before
-    assert PLANNER.plan(merged).pages == PLANNER.plan(partial).missing(ocr)
+    unfilled = set(PLANNER.plan(partial).missing(ocr)) | kept
+    assert PLANNER.plan(merged).pages == tuple(sorted(unfilled))
 
 
 @settings(max_examples=200, deadline=None)

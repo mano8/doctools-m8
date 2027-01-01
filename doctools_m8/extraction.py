@@ -478,7 +478,9 @@ def _check_primitive(name: str, node: Mapping[str, object], kind: str) -> None:
     _check_enum(name, node, kind)
     _check_range(name, node, ("minimum", "maximum"), _is_number)
     _check_range(name, node, ("minLength", "maxLength"), _is_count)
-    if "format" in node and node["format"] not in _FORMATS:
+    if "format" in node and (
+        not isinstance(node["format"], str) or node["format"] not in _FORMATS
+    ):
         raise _refuse(f"{name}: format is date, date-time or uri")
 
 
@@ -767,11 +769,16 @@ def _select(
             skipped = index
             if stop:
                 break
-    if skipped is not None:
-        head = _cut(blocks[skipped], room - (1 if chosen else 0))
-        if head is not None:
-            chosen[skipped] = head
+    if skipped is not None and len(chosen) < limits.max_excerpts:
+        _cut_in(chosen, skipped, blocks[skipped], room)
     return chosen
+
+
+def _cut_in(chosen: dict[int, Excerpt], index: int, block: Excerpt, room: int) -> None:
+    """Add ``block``'s head that fits ``room``, if any, to ``chosen``."""
+    head = _cut(block, room - (1 if chosen else 0))
+    if head is not None:
+        chosen[index] = head
 
 
 def embedding_inputs(
