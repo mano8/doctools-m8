@@ -184,6 +184,12 @@ Found by the code review before the `0.3.0` publish (issue #45).
   its cell text, not its Markdown, so it was dropped (Docling gives tables
   `(0, 0)`). It is now one block on its first page. Any other item spanning
   pages must have charspans that cover its text, else `malformed`.
+- `DoclingParser`: `config` did not record the architecture, so a parse on
+  arm64 and one on x86_64 shared a `parse_revision` although their native
+  kernels may compute differently. `config` now records `machine`
+  (`x86_64` or `arm64`, `parser_machine`), so each architecture has its own
+  `parse_revision`. The applied `threads` stay out of it: the fixtures parse
+  byte-identically at every value.
 - `.dockerignore` keeps `.env*`, `*.local`, virtual environments and build
   output out of the Docling test image, whose stage copies the whole
   context.
