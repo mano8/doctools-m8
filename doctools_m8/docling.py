@@ -28,12 +28,12 @@ commit and SHA-256 (:mod:`doctools_m8.docling_models`). The constructor:
    ``allow_external_plugins=False``, so no third-party plugin is loaded.
 
 ``config`` (hence ``parse_revision``, C-07) records the pipeline settings, the
-pinned model digests and the Docling and native-library versions; it never
-records a path, so two images built from the same locks have the same
-``parse_revision``. The image is built for ``linux/amd64`` and
-``linux/arm64`` from one hash-lock each (``T65a``); the model lock is shared,
-but the native versions may differ per platform, so a document can get a
-different ``parse_revision`` on each.
+pinned model digests, the Docling and native-library versions and the machine
+architecture; it never records a path, so two images built from the same
+locks for the same architecture have the same ``parse_revision``. The image is
+built for ``linux/amd64`` and ``linux/arm64`` from one shared lock
+(``T65a``); the native libraries compute differently on each, so a document
+gets a different ``parse_revision`` on each (:func:`parser_machine`).
 
 Importing this module needs the ``docling`` extra.
 """
@@ -96,6 +96,7 @@ __all__ = [
     "DoclingParser",
     "applied_threads",
     "parser_config",
+    "parser_machine",
     "runtime_versions",
     "to_parsed_document",
 ]
@@ -132,6 +133,14 @@ split across threads can change a coordinate's last digits. Rounding to a
 hundredth of a point (about 0.0035 mm) keeps the output stable at every
 ``threads`` value (decided 2026-12-29).
 """
+
+_MACHINES: Final[Mapping[str, str]] = {
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "amd64": "x86_64",
+    "x86_64": "x86_64",
+}
+"""The names :func:`platform.machine` gives each supported architecture."""
 
 OFFLINE_ENV: Final = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
 """Each must be ``1`` in the environment before Docling may run."""
@@ -226,13 +235,30 @@ def runtime_versions() -> dict[str, str]:
     return dict(sorted(versions.items()))
 
 
+def parser_machine(machine: str | None = None) -> str:
+    """
+    The architecture ``config`` records: ``x86_64`` or ``arm64``.
+
+    ``machine`` defaults to :func:`platform.machine`. Its spellings of one
+    architecture (``aarch64`` on Linux, ``arm64`` elsewhere; ``AMD64``) give one
+    value; any other machine is recorded lowercased. The models compute in
+    single precision and the native kernels differ per architecture, so a
+    ``parse_revision`` never covers a parse made on another one.
+    """
+    name = (platform.machine() if machine is None else machine).lower()
+    return _MACHINES.get(name, name)
+
+
 def parser_config(
-    lock: ModelLock, versions: Mapping[str, str] | None = None
+    lock: ModelLock,
+    versions: Mapping[str, str] | None = None,
+    machine: str | None = None,
 ) -> dict[str, object]:
-    """``config`` of :class:`DoclingParser`: pipeline, model digests and versions."""
+    """``config`` of :class:`DoclingParser`: pipeline, models, versions, machine."""
     return {
         **_PIPELINE,
         "formats": sorted(DOCLING_MEDIA_TYPES),
+        "machine": parser_machine(machine),
         "models": lock.digests(),
         "versions": dict(versions if versions is not None else runtime_versions()),
     }

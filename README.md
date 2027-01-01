@@ -237,9 +237,10 @@ platforms; see the peaks below).
 `linux/arm64` (the Raspberry Pi), each natively in CI. One lock serves both:
 resolving `requirements/docling/pyproject.toml` for either platform gives the
 same 108 pins and hashes, and every pin has a wheel for both (the check is in
-that file). The model lock is shared. The native libraries' versions are in
-`config`; today both platforms give the same `parser_config`, so the same
-`parse_revision`. A future lock whose versions differ per platform would not.
+that file). The model lock is shared. The native libraries' versions and the
+architecture (`machine`: `x86_64` or `arm64`) are in `config`, so a document
+gets a different `parse_revision` on each platform: their native kernels may
+compute differently, and a revision never covers a parse from the other one.
 
 **Threads (`T65a`).** `DoclingLimits.threads` is torch's intra-op thread
 count: 1 by default, configurable from 1 to `DOCLING_THREADS_MAX` (4).

@@ -48,6 +48,7 @@ from doctools_m8.docling import (  # noqa: E402
     DoclingLimits,
     DoclingParser,
     parser_config,
+    parser_machine,
     runtime_versions,
     to_parsed_document,
 )
@@ -337,6 +338,7 @@ def test_config_records_pipeline_digests_and_versions_never_a_path() -> None:
     assert isinstance(versions, dict)
     assert set(versions) >= set(docling_mod.RUNTIME_PACKAGES) | {"pdfium"}
     assert versions == runtime_versions()
+    assert config["machine"] == parser_machine() in {"x86_64", "arm64"}
     # No absolute path (the models root, a cache) ever enters the config.
     assert '"/' not in canonicalize(config).decode()
     # A model digest changes parse_revision (C-07).
@@ -352,6 +354,33 @@ def test_config_records_pipeline_digests_and_versions_never_a_path() -> None:
         }
     )
     assert config_hash(parser_config(other)) != config_hash(config)
+
+
+@pytest.mark.parametrize(
+    ("machine", "recorded"),
+    [
+        ("x86_64", "x86_64"),
+        ("AMD64", "x86_64"),
+        ("aarch64", "arm64"),
+        ("arm64", "arm64"),
+        ("ARM64", "arm64"),
+        ("riscv64", "riscv64"),
+    ],
+)
+def test_config_records_the_architecture(machine: str, recorded: str) -> None:
+    assert parser_machine(machine) == recorded
+    assert parser_config(load_lock(), {}, machine)["machine"] == recorded
+
+
+def test_the_two_architectures_never_share_a_parse_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = load_lock()
+    versions = runtime_versions()
+    x86 = parser_config(lock, versions, "x86_64")
+    assert config_hash(parser_config(lock, versions, "aarch64")) != config_hash(x86)
+    monkeypatch.setattr(docling_mod.platform, "machine", lambda: "AMD64")
+    assert parser_config(lock, versions) == x86
 
 
 @pytest.mark.parametrize("name", ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"])
