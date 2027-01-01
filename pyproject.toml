@@ -31,8 +31,9 @@ dependencies = [
 pdf = ["pypdfium2>=4"]
 # The parser sandbox supervisor: the C-03 signed-object implementation. Its
 # seccomp programs ship in the package; only the tests regenerate them.
-# 0.3.0 is the floor (T42a): the release with the C-01 OCR digest helpers the
-# verifier's callers use, as ai-gateway-m8 pins it.
+# 0.3.2 is the floor (T42b): the release whose load_seed_file refuses a symbolic
+# link, a non-regular file and loose permissions; 0.3.0 (T42a) brought the C-01
+# OCR digest helpers the verifier's callers use.
 sandbox = ["ai-sdk-m8[jobcontext]>=0.3.2,<0.4.0"]
 # T42a's provenance verifier: the same signed-object implementation and the
 # OcrReceiptPayload model of the gateway receipt it verifies.
