@@ -249,9 +249,9 @@ dill==0.4.1 \
     --hash=sha256:423092df4182177d4d8ba8290c8a5b640c66ab35ec7da59ccfa00f6fa3eea5fa
     # via multiprocess
     # from https://pypi.org/simple
-doclang==0.10.1 \
-    --hash=sha256:8c5c0b2d892fd01bb05dc9e1158720cc5a652b56592681523c590ceff94faeee \
-    --hash=sha256:c0efb5be0986b89c4f0f7f1472f3d310f78e7f0e29717c0477b64f7e622372e8
+doclang==0.12.0 \
+    --hash=sha256:b87c0786478f26bdc3b20ff02eecbf412a7c425a0763ae205876c8bbef85c0f6 \
+    --hash=sha256:d5ace51252abe2e4d546fc8559824d804010010d19e2288e116b29b60e9c6388
     # via docling-core
     # from https://pypi.org/simple
 docling==2.156.0 \
